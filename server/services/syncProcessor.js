@@ -162,6 +162,10 @@ exports.parseAmount = parseAmount;
 // Media types Claude accepts. Anything else (HEIC from iPhones, TIFF, ...) is
 // rejected by the API with a non-retryable 400; skip it up front with a clear
 // sync event instead of failing the whole run.
+// Postgres unique_violation — raised by invoices_dedup_key (migration 005).
+const isUniqueViolation = err => err?.code === '23505';
+exports.isUniqueViolation = isUniqueViolation;
+
 const SUPPORTED_MEDIA = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/gif', 'image/webp']);
 exports.SUPPORTED_MEDIA = SUPPORTED_MEDIA;
 
@@ -278,6 +282,13 @@ const processFile = async (buffer, filename, mediaType, userId, suppliers, integ
       .insert({ ...candidate, file_hash: fileHash, attachment_status: 'pending' })
       .select().single();
     if (error) {
+      // invoices_dedup_key (migration 005) caught a duplicate that slipped past
+      // the app-level checks (e.g. a concurrent sync). That is a skip, not a failure.
+      if (isUniqueViolation(error)) {
+        logSyncEvent(integrationId, userId, 'dedup_skipped', { source_file: pageLabel, file_hash: fileHash });
+        skipped++;
+        continue;
+      }
       console.error(`[sync] save failed for ${pageLabel}:`, error.message);
       logSyncEvent(integrationId, userId, 'ocr_failed', { source_file: pageLabel, file_hash: fileHash, error_message: error.message });
       continue;
@@ -1002,6 +1013,9 @@ exports.syncGreenInvoice = async (integration, userId) => {
     if (!error && data) {
       logSyncEvent(integration.id, userId, 'saved', { source_file: candidate.source_file, invoice_id: data.id });
       added++;
+    } else if (isUniqueViolation(error)) {
+      logSyncEvent(integration.id, userId, 'dedup_skipped', { source_file: candidate.source_file });
+      skipped++;
     } else if (error) {
       console.error(`[sync] green_invoice save failed for ${candidate.source_file}:`, error.message);
       logSyncEvent(integration.id, userId, 'ocr_failed', { source_file: candidate.source_file, error_message: error.message });
