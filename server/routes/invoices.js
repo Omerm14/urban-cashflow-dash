@@ -20,6 +20,29 @@ const removeAttachment = async (row) => {
   }
 };
 
+// Multi-page PDFs (and the same file synced twice) store ONE object shared by
+// several invoice rows. Deleting one row must not delete the object the other
+// rows still preview. Returns the rows whose object is safe to delete: no
+// surviving row of this user (outside `deletingIds`) references its path.
+// On lookup error it keeps the object (orphan file > broken preview).
+const rowsSafeToUnlink = async (userId, rows, deletingIds) => {
+  const byPath = new Map();
+  for (const r of rows) if (r?.attachment_path && !byPath.has(r.attachment_path)) byPath.set(r.attachment_path, r);
+  if (!byPath.size) return [];
+  const { data, error } = await supabase
+    .from('invoices')
+    .select('id, attachment_path')
+    .eq('user_id', userId)
+    .in('attachment_path', [...byPath.keys()]);
+  if (error) {
+    console.error('[invoices] shared-attachment lookup error:', error.message);
+    return [];
+  }
+  const deleting = new Set(deletingIds);
+  const stillUsed = new Set((data || []).filter(r => !deleting.has(r.id)).map(r => r.attachment_path));
+  return [...byPath.values()].filter(r => !stillUsed.has(r.attachment_path));
+};
+
 // DELETE /api/invoices/:id
 exports.remove = async (req, res) => {
   const { data: row, error } = await supabase
@@ -31,11 +54,14 @@ exports.remove = async (req, res) => {
   if (error) { console.error('[invoices] remove lookup error:', error.message); return res.status(500).json({ error: 'Internal server error' }); }
   if (!row)  return res.status(404).json({ error: 'Invoice not found' });
 
-  await removeAttachment(row);
+  const unlink = await rowsSafeToUnlink(req.user.id, [row], [row.id]);
 
   const { error: delErr } = await supabase
     .from('invoices').delete().eq('id', row.id).eq('user_id', req.user.id);
   if (delErr) { console.error('[invoices] remove delete error:', delErr.message); return res.status(500).json({ error: 'Internal server error' }); }
+  // Object removed only after the row delete succeeded — a failed delete
+  // never leaves a row pointing at a missing file.
+  await Promise.allSettled(unlink.map(removeAttachment));
   res.json({ ok: true });
 };
 
@@ -62,14 +88,14 @@ exports.bulkRemove = async (req, res) => {
     .eq('user_id', req.user.id);
   if (error) { console.error('[invoices] bulkRemove lookup error:', error.message); return res.status(500).json({ error: 'Internal server error' }); }
 
-  await Promise.allSettled((rows || []).map(removeAttachment));
-
   const ownedIds = (rows || []).map(r => r.id);
+  const unlink = await rowsSafeToUnlink(req.user.id, rows || [], ownedIds);
   if (ownedIds.length) {
     const { error: delErr } = await supabase
       .from('invoices').delete().in('id', ownedIds).eq('user_id', req.user.id);
     if (delErr) { console.error('[invoices] bulkRemove delete error:', delErr.message); return res.status(500).json({ error: 'Internal server error' }); }
   }
+  await Promise.allSettled(unlink.map(removeAttachment));
   res.json({ ok: true, deleted: ownedIds.length });
 };
 
@@ -143,6 +169,8 @@ exports.checkExportEntitlement = async (req, res) => {
 // profile.js's uploadLogo, which already does this for logo uploads).
 const ATTACHMENT_ALLOWED_EXTS = new Set(['pdf', 'jpg', 'jpeg', 'png', 'webp', 'heic']);
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024; // matches express.json()'s existing 20mb limit (extract.js's base64 path)
+
+exports._rowsSafeToUnlink = rowsSafeToUnlink;
 
 exports.uploadAttachment = async (req, res) => {
   try {
