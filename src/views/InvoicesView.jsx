@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useT, useLayout, useLang } from "../contexts/AppContexts";
+import { isRtlLang, pageScrollLeft } from "../utils/rtl";
 import { FONT_UI as SANS, FONT_DISPLAY as DISPLAY, FONT_MONO as MONO, chartPalette } from "../theme";
 import { fmt, fmtMonth, fmtDate, nextMonthYM, shiftMonthYM } from "../utils/format";
 import { downloadCSV } from "../utils/csv";
@@ -187,7 +188,10 @@ function SupplierGroup({ supplier, invoices, selectedIds, onToggleSelect, onTogg
 function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, selectedIds, onToggleSelect, onToggleAll, onMarkPaid, onSelectAll, onAllPaid, onEditInvoice, onViewAttachment, anomalyMap, onDeleteInvoice, onAddSupplier, supplierColor, onFilterStatus, dupeIds }) {
   const T = useT();
   const { isMobile } = useLayout();
-  const { t } = useLang();
+  const { t, lang } = useLang();
+  const rtl = isRtlLang(lang);
+  const PrevIcon = rtl ? ChevronRight : ChevronLeft;
+  const NextIcon = rtl ? ChevronLeft : ChevronRight;
   const scrollerRef = useRef(null);
   const dragRef = useRef({ dragging: false, moved: false, startX: 0, startScroll: 0 });
   const monthPills = (() => {
@@ -204,7 +208,7 @@ function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, sele
   const scrollByPage = (dir) => {
     const el = scrollerRef.current;
     if (!el) return;
-    el.scrollBy({ left: dir * Math.max(el.clientWidth * 0.6, 120), behavior: "smooth" });
+    el.scrollBy({ left: pageScrollLeft(dir, el.clientWidth, rtl), behavior: "smooth" });
   };
   const onPointerDown = (e) => {
     const el = scrollerRef.current;
@@ -252,7 +256,7 @@ function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, sele
     <div>
       <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 14 }}>
         <button onClick={() => scrollByPage(-1)} aria-label={t("inv_month_prev")} style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 28, height: 28, flexShrink: 0, borderRadius: "50%", background: "transparent", border: `1px solid ${T.bdr}`, color: T.t2, cursor: "pointer" }}>
-          <ChevronLeft size={14} aria-hidden="true" />
+          <PrevIcon size={14} aria-hidden="true" />
         </button>
         <div
           ref={scrollerRef}
@@ -275,7 +279,7 @@ function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, sele
           })}
         </div>
         <button onClick={() => scrollByPage(1)} aria-label={t("inv_month_next")} style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 28, height: 28, flexShrink: 0, borderRadius: "50%", background: "transparent", border: `1px solid ${T.bdr}`, color: T.t2, cursor: "pointer" }}>
-          <ChevronRight size={14} aria-hidden="true" />
+          <NextIcon size={14} aria-hidden="true" />
         </button>
       </div>
       {monthInvoices.length > 0 && (
