@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { STATUS, PALETTE } from "../constants";
-import { calcDueDate, toYM } from "../utils/dates";
+import { calcDueDate, toYM, toYMD } from "../utils/dates";
 import { findDuplicates, matchSupplier, getMissingSuppliers, getSupplierMonthlyAnomalies } from "../utils/invoice";
 import { fetchAllRows } from "../utils/fetchAllRows";
 import { supabase } from "../lib/supabase";
@@ -80,7 +80,10 @@ export const useInvoiceData = () => {
       console.error('bulkUpdateStatus:', body.error);
       throw new Error(body.error || 'Bulk update failed');
     }
-    setInvoices(p => p.map(i => ids.includes(i.id) ? { ...i, status } : i));
+    // Apply only to the rows the server actually updated (it skips credit notes).
+    const body = await res.json().catch(() => ({}));
+    const done = new Set(Array.isArray(body.ids) ? body.ids : ids);
+    setInvoices(p => p.map(i => done.has(i.id) ? { ...i, status } : i));
   }, []);
 
   const bulkMarkPaid   = useCallback(ids => bulkUpdateStatus(ids, STATUS.PAID),   [bulkUpdateStatus]);
@@ -152,21 +155,27 @@ export const useInvoiceData = () => {
   const getSupplier = useCallback(name => matchSupplier(name, suppliers), [suppliers]);
 
   const computed = useMemo(() => {
-    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const todayYMD = toYMD(new Date());
     // Canonicalise status casing once so every consumer (filters, KPIs, pills)
     // compares a single form — DB rows from older sync paths may be lowercase.
     const CANON = { paid: STATUS.PAID, unpaid: STATUS.UNPAID, overdue: STATUS.OVERDUE, credit: STATUS.CREDIT };
     return invoices.map(inv => {
       const sup = matchSupplier(inv.supplier, suppliers);
-      const due = inv.due_date || inv.dueDate || (calcDueDate(inv.invoice_date || inv.invoiceDate, sup)?.toISOString().split("T")[0] ?? null);
       let status = CANON[String(inv.status || "").toLowerCase()] || inv.status || STATUS.UNPAID;
-      if (status !== STATUS.PAID && status !== STATUS.CREDIT && due && new Date(due) < today) status = STATUS.OVERDUE;
+      const isCredit = status === STATUS.CREDIT || inv.invoice_type === 'credit';
+      // Terms date: stored due_date, else computed from the supplier's terms.
+      const termsDate = inv.due_date || inv.dueDate || toYMD(calcDueDate(inv.invoice_date || inv.invoiceDate, sup));
+      // Credits have no due date (nothing is payable), but keep the terms date as
+      // cycleDate so the credit is grouped with the invoices it offsets.
+      const due = isCredit ? null : termsDate;
+      if (status !== STATUS.PAID && !isCredit && due && due < todayYMD) status = STATUS.OVERDUE;
       return {
         ...inv,
         // normalise snake_case DB fields → camelCase for UI
         invoiceNo:       inv.invoice_no   ?? inv.invoiceNo   ?? '',
         invoiceDate:     inv.invoice_date ?? inv.invoiceDate ?? '',
         dueDate:         due,
+        cycleDate:       termsDate || null,
         status,
         supplierMatched: sup !== null || !inv.supplier,
       };

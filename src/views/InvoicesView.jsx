@@ -8,6 +8,7 @@ import TermsPicker from "../components/TermsPicker";
 import ListSkeleton from "../components/ListSkeleton";
 import BulkBar from "../components/BulkBar";
 import SuccessOverlay from "../components/SuccessOverlay";
+import { isPayable, isCreditInv, sumAmount, monthKey, invoiceTotals } from "../utils/invoice";
 import {
   Calendar, Filter, X, Check, CheckCircle2, AlertTriangle, Zap, Paperclip, Pencil, Download, Clock,
   ChevronLeft, ChevronRight,
@@ -34,7 +35,21 @@ function PaidToggleLabel({ isPaid, t }) {
     : <><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>{t("inv_paid")}</>;
 }
 
-function SupplierGroup({ supplier, invoices, selectedIds, onToggleSelect, onToggleAll, onMarkPaid, onPayGroup, onEditInvoice, onViewAttachment, anomalyMap, color, onDeleteInvoice, onAddSupplier }) {
+// Shown on both copies of a probable duplicate (same supplier + same canonical
+// invoice number, or same amount/date with a number missing). Tooltip carries
+// the sync's "possible duplicate" note when there is one.
+function DupeBadge({ inv }) {
+  const T = useT();
+  const { t } = useLang();
+  return (
+    <span title={inv.notes || t("inv_possible_dup_hint")}
+      style={{ display: "inline-flex", alignItems: "center", gap: 3, padding: "1px 6px", borderRadius: 4, background: T.amberTint, border: `1px solid ${T.amberBdr}`, color: T.amber, fontFamily: SANS, fontSize: 10, fontWeight: 700, whiteSpace: "nowrap", flexShrink: 0, cursor: "help" }}>
+      <AlertTriangle size={9} aria-hidden="true" />{t("inv_possible_dup")}
+    </span>
+  );
+}
+
+function SupplierGroup({ supplier, invoices, selectedIds, onToggleSelect, onToggleAll, onMarkPaid, onPayGroup, onEditInvoice, onViewAttachment, anomalyMap, color, onDeleteInvoice, onAddSupplier, dupeIds }) {
   const T = useT();
   const { isMobile } = useLayout();
   const { t } = useLang();
@@ -42,11 +57,14 @@ function SupplierGroup({ supplier, invoices, selectedIds, onToggleSelect, onTogg
   const [addingSupplier, setAddingSupplier] = useState(false);
   const [newTerms, setNewTerms] = useState("shotef");
   const c = color || T.accentDeep;
-  const unpaidIds = invoices.filter(i => !isPaidStatus(i.status)).map(i => i.id);
+  const unpaidIds = invoices.filter(isPayable).map(i => i.id);
   const allIds = invoices.map(i => i.id);
   const allSel = allIds.length > 0 && allIds.every(id => selectedIds.has(id));
   const someSel = !allSel && allIds.some(id => selectedIds.has(id));
-  const total = invoices.reduce((s, i) => s + i.amount, 0);
+  // Header = what is still owed to this supplier, net of credit notes. Paid rows
+  // no longer inflate it; the footer breaks it down.
+  const totals = invoiceTotals(invoices);
+  const total = totals.net;
   const checkRef = useRef(null);
   const supplierAnomaly = anomalyMap?.get(supplier);
   const supplierUnmatched = invoices[0] && invoices[0].supplier && invoices[0].supplierMatched === false;
@@ -109,7 +127,10 @@ function SupplierGroup({ supplier, invoices, selectedIds, onToggleSelect, onTogg
               onMouseEnter={e => { if (!isSel) e.currentTarget.style.background = T.surf2; }}
               onMouseLeave={e => { e.currentTarget.style.background = isSel ? T.accentTint : "transparent"; }}>
               <input type="checkbox" checked={isSel} onChange={() => onToggleSelect(inv.id)} onClick={e => e.stopPropagation()} aria-label={`Select invoice ${inv.invoiceNo || ""}`} style={{ accentColor: T.accent, cursor: "pointer", width: 13, height: 13 }} />
-              <span className="num" style={{ fontSize: 12, color: T.t3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{inv.invoiceNo || "—"}</span>
+              <span style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                <span className="num" style={{ fontSize: 12, color: T.t3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{inv.invoiceNo || "—"}</span>
+                {dupeIds?.has(inv.id) && <DupeBadge inv={inv} />}
+              </span>
               {!isMobile && (
                 <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 1 }}>
                   <span style={{ fontSize: 12 }} aria-hidden="true">{src ? src.icon : "📤"}</span>
@@ -127,10 +148,10 @@ function SupplierGroup({ supplier, invoices, selectedIds, onToggleSelect, onTogg
                     <Paperclip size={12} aria-hidden="true" />
                   </button>
                 )}
-                <button onClick={e => { e.stopPropagation(); onMarkPaid(inv.id); }}
+                {!isCreditInv(inv) && <button onClick={e => { e.stopPropagation(); onMarkPaid(inv.id); }}
                   style={{ height: 28, padding: "0 9px", background: isPaid ? T.surf2 : T.greenTint, border: `1px solid ${isPaid ? T.bdr : T.greenBdr}`, borderRadius: 6, color: isPaid ? T.t3 : T.green, cursor: "pointer", fontFamily: SANS, fontSize: 11, fontWeight: 600, display: "flex", alignItems: "center", gap: 3, flexShrink: 0 }}>
                   <PaidToggleLabel isPaid={isPaid} t={t} />
-                </button>
+                </button>}
                 {!isMobile && (
                   <button onClick={e => { e.stopPropagation(); onEditInvoice?.(inv); }} title={t("inv_edit")} aria-label={t("inv_edit")}
                     style={{ width: 28, height: 28, background: T.surf2, border: `1px solid ${T.bdr}`, borderRadius: 6, color: T.t2, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
@@ -150,13 +171,17 @@ function SupplierGroup({ supplier, invoices, selectedIds, onToggleSelect, onTogg
         <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", fontFamily: SANS, fontSize: 12, color: T.t3 }}>
           <input type="checkbox" checked={allSel} onChange={() => onToggleAll(allIds)} style={{ accentColor: T.accent, width: 12, height: 12 }} />{t("inv_select_all")}
         </label>
-        <span style={{ fontFamily: SANS, fontSize: 12, color: T.t3 }}>{t("inv_total")}: <span className="num" style={{ color: T.t2 }}>{fmt(total)}</span></span>
+        <span style={{ fontFamily: SANS, fontSize: 12, color: T.t3, display: "flex", gap: 12, flexWrap: "wrap", justifyContent: "flex-end" }}>
+          {totals.credits !== 0 && <span>{t("inv_owed")}: <span className="num" style={{ color: T.t2 }}>{fmt(totals.owed)}</span></span>}
+          {totals.credits !== 0 && <span>{t("inv_credits")}: <span className="num" style={{ color: T.t2 }}>{fmt(totals.credits)}</span></span>}
+          <span>{t("inv_total")}: <span className="num" style={{ color: T.t2 }}>{fmt(total)}</span></span>
+        </span>
       </div>
     </div>
   );
 }
 
-function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, selectedIds, onToggleSelect, onToggleAll, onMarkPaid, onSelectAll, onAllPaid, onEditInvoice, onViewAttachment, anomalyMap, onDeleteInvoice, onAddSupplier, supplierColor, onFilterStatus }) {
+function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, selectedIds, onToggleSelect, onToggleAll, onMarkPaid, onSelectAll, onAllPaid, onEditInvoice, onViewAttachment, anomalyMap, onDeleteInvoice, onAddSupplier, supplierColor, onFilterStatus, dupeIds }) {
   const T = useT();
   const { isMobile } = useLayout();
   const { t } = useLang();
@@ -165,9 +190,9 @@ function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, sele
   const monthPills = (() => {
     const today = currentYM();
     const defaultRange = [-3, -2, -1, 0, 1, 2].map(delta => shiftMonthYM(today, delta));
-    const withData = allInvoices.map(i => i.dueDate?.slice(0, 7)).filter(Boolean);
+    const withData = allInvoices.map(monthKey).filter(Boolean);
     const yms = [...new Set([...defaultRange, ...withData, selectedMonth])].sort();
-    return yms.filter(ym => ym === selectedMonth || allInvoices.some(i => i.dueDate?.startsWith(ym)));
+    return yms.filter(ym => ym === selectedMonth || allInvoices.some(i => monthKey(i) === ym));
   })();
   useEffect(() => {
     const el = scrollerRef.current?.querySelector(`[data-ym="${selectedMonth}"]`);
@@ -202,15 +227,20 @@ function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, sele
     document.addEventListener("pointerup", handleUp);
   };
   const onPillClick = (ym) => { if (dragRef.current.moved) return; onMonthChange(ym); };
-  const monthInvoices = invoices.filter(inv => inv.dueDate?.startsWith(selectedMonth));
-  const unpaid = monthInvoices.filter(i => !isPaidStatus(i.status));
-  const paidCount = monthInvoices.length - unpaid.length;
-  const progress = monthInvoices.length > 0 ? Math.round((paidCount / monthInvoices.length) * 100) : 0;
-  const allPaid = monthInvoices.length > 0 && paidCount === monthInvoices.length;
-  const monthTotal = monthInvoices.reduce((s, i) => s + Number(i.amount), 0);
-  const paidAmount = monthInvoices.filter(i => isPaidStatus(i.status)).reduce((s, i) => s + Number(i.amount), 0);
-  const outstandingAmount = monthInvoices.filter(i => i.status === "Unpaid" || i.status === "unpaid").reduce((s, i) => s + Number(i.amount), 0);
-  const overdueAmount = monthInvoices.filter(i => i.status === "Overdue" || i.status === "overdue").reduce((s, i) => s + Number(i.amount), 0);
+  const monthInvoices = invoices.filter(inv => monthKey(inv) === selectedMonth);
+  // Credit notes are neither paid nor unpaid: they don't count toward progress
+  // and are reported as their own line so paid + unpaid + overdue = total.
+  const billable = monthInvoices.filter(i => !isCreditInv(i));
+  const unpaid = billable.filter(isPayable);
+  const paidCount = billable.length - unpaid.length;
+  const progress = billable.length > 0 ? Math.round((paidCount / billable.length) * 100) : 0;
+  const allPaid = billable.length > 0 && paidCount === billable.length;
+  const mt = invoiceTotals(monthInvoices);
+  const monthTotal = mt.billed;
+  const paidAmount = mt.paid;
+  const outstandingAmount = mt.outstanding;
+  const overdueAmount = mt.overdue;
+  const creditAmount = mt.credits;
   const prevAllPaid = useRef(false);
   useEffect(() => { if (allPaid && !prevAllPaid.current && monthInvoices.length > 0) onAllPaid(); prevAllPaid.current = allPaid; }, [allPaid]); // eslint-disable-line react-hooks/exhaustive-deps
   const groups = Object.entries(monthInvoices.reduce((acc, inv) => { (acc[inv.supplier] = acc[inv.supplier] || []).push(inv); return acc; }, {})).sort(([a], [b]) => a.localeCompare(b));
@@ -229,8 +259,8 @@ function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, sele
         >
           {monthPills.map(ym => {
             const active = ym === selectedMonth;
-            const mInvoices = allInvoices.filter(i => i.dueDate?.startsWith(ym));
-            const mTotal = mInvoices.reduce((s, i) => s + Number(i.amount), 0);
+            const mInvoices = allInvoices.filter(i => monthKey(i) === ym);
+            const mTotal = sumAmount(mInvoices.filter(i => !isCreditInv(i)));
             const [y, m] = ym.split("-").map(Number);
             const shortLabel = new Date(y, m - 1, 1).toLocaleDateString("en-US", { month: "short" }) + " '" + String(y).slice(2);
             return (
@@ -249,7 +279,7 @@ function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, sele
         <>
           <div style={{ marginBottom: 10 }}>
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
-              <span style={{ fontFamily: SANS, fontSize: 12, color: T.t3 }}>{t("inv_paid_of", { paid: paidCount, total: monthInvoices.length })}</span>
+              <span style={{ fontFamily: SANS, fontSize: 12, color: T.t3 }}>{t("inv_paid_of", { paid: paidCount, total: billable.length })}</span>
               <span className="num" style={{ fontSize: 12, color: allPaid ? T.green : T.accent, fontWeight: 500 }}>{progress}%</span>
             </div>
             <div style={{ height: 3, background: T.surf3, borderRadius: 2 }}>
@@ -280,6 +310,12 @@ function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, sele
                   {t("inv_overdue")}&nbsp;<span className="num" style={{ color: T.t1, fontWeight: 600 }}>{fmt(overdueAmount)}</span>
                 </button>
               )}
+              {creditAmount !== 0 && (
+                <span style={{ display: "flex", alignItems: "center", gap: 6, fontFamily: SANS, fontSize: 12, color: T.t2, whiteSpace: "nowrap" }}>
+                  <span style={{ width: 6, height: 6, borderRadius: "50%", background: T.blue || T.accent, flexShrink: 0 }} aria-hidden="true" />
+                  {t("inv_credits")}&nbsp;<span className="num" style={{ color: T.t1, fontWeight: 600 }}>{fmt(creditAmount)}</span>
+                </span>
+              )}
               {unpaid.length > 0 && <button onClick={() => onSelectAll(unpaid.map(i => i.id))} style={{ marginInlineStart: "auto", padding: "4px 9px", background: "transparent", border: `1px solid ${T.accentBdr}`, borderRadius: 5, color: T.accent, cursor: "pointer", fontFamily: SANS, fontSize: 12, fontWeight: 600, whiteSpace: "nowrap" }}>{t("inv_select_all")} ({unpaid.length})</button>}
             </div>
           </div>
@@ -295,13 +331,13 @@ function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, sele
         <SupplierGroup key={supplier} supplier={supplier} invoices={supInvoices} selectedIds={selectedIds}
           onToggleSelect={onToggleSelect} onToggleAll={onToggleAll} onMarkPaid={onMarkPaid}
           onPayGroup={ids => onSelectAll(ids)} onEditInvoice={onEditInvoice} onViewAttachment={onViewAttachment} anomalyMap={anomalyMap}
-          color={supplierColor(supplier)} onDeleteInvoice={onDeleteInvoice} onAddSupplier={onAddSupplier} />
+          color={supplierColor(supplier)} onDeleteInvoice={onDeleteInvoice} onAddSupplier={onAddSupplier} dupeIds={dupeIds} />
       ))}
     </div>
   );
 }
 
-export default function InvoicesView({ invoices, loading, selectedMonth, onMonthChange, onMarkPaid, onAddSupplier, onDeleteInvoice, onBulkPaid, onBulkUnpaid, onBulkDelete, preSelectAll, onEditInvoice, onViewAttachment, anomalyMap, missingSuppliers, onMissingAlert, initialFilterStatus, initialSelectedId, supplierColor: supplierColorProp, entitlements, onUpgrade, onCheckExportEntitlement }) {
+export default function InvoicesView({ invoices, loading, selectedMonth, onMonthChange, onMarkPaid, onAddSupplier, onDeleteInvoice, onBulkPaid, onBulkUnpaid, onBulkDelete, onError, dupeIds, preSelectAll, onEditInvoice, onViewAttachment, anomalyMap, missingSuppliers, onMissingAlert, initialFilterStatus, initialSelectedId, supplierColor: supplierColorProp, entitlements, onUpgrade, onCheckExportEntitlement }) {
   const canExportCsv  = entitlements?.csvExport ?? true;
   const canBulkAct    = entitlements?.bulkActions ?? true;
   const T = useT();
@@ -331,17 +367,20 @@ export default function InvoicesView({ invoices, loading, selectedMonth, onMonth
   const statusLabel = (s) => s === "Paid" ? t("inv_paid") : s === "Unpaid" ? t("inv_unpaid") : s === "Overdue" ? t("inv_overdue") : t("inv_credit");
   const toggleStatus = (s) => setFilterStatuses(prev => { const n = new Set(prev); n.has(s) ? n.delete(s) : n.add(s); return n; });
   const toggleSupplier = (s) => setFilterSuppliers(prev => { const n = new Set(prev); n.has(s) ? n.delete(s) : n.add(s); return n; });
+  const [onlyDupes, setOnlyDupes] = useState(false);
+  const dupeCount = dupeIds ? invoices.filter(i => dupeIds.has(i.id)).length : 0;
   const activeFilters = filterStatuses.size + filterSuppliers.size;
   const filteredInvoices = invoices.filter(inv => {
+    if (onlyDupes && !dupeIds?.has(inv.id)) return false;
     if (filterStatuses.size > 0 && !filterStatuses.has(inv.status)) return false;
     if (filterSuppliers.size > 0 && !filterSuppliers.has(inv.supplier)) return false;
     return true;
   });
-  const overdueThisMonth = invoices.filter(inv => inv.dueDate?.startsWith(selectedMonth) && (inv.status === "Overdue" || inv.status === "overdue"));
+  const overdueThisMonth = invoices.filter(inv => monthKey(inv) === selectedMonth && (inv.status === "Overdue" || inv.status === "overdue"));
 
   useEffect(() => {
     if (preSelectAll) {
-      const ids = invoices.filter(i => i.dueDate?.startsWith(selectedMonth) && !isPaidStatus(i.status)).map(i => i.id);
+      const ids = invoices.filter(i => monthKey(i) === selectedMonth && isPayable(i)).map(i => i.id);
       setSelectedIds(new Set(ids));
     }
   }, [preSelectAll, selectedMonth]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -356,7 +395,11 @@ export default function InvoicesView({ invoices, loading, selectedMonth, onMonth
   if (loading) return <ListSkeleton rows={6} label={t("inv_title")} />;
 
   const selInvs = invoices.filter(i => selectedIds.has(i.id));
-  const selTotal = selInvs.reduce((s, i) => s + i.amount, 0);
+  const selTotal = sumAmount(selInvs);
+  // "Pay" only ever applies to payable rows — selected credits / already-paid
+  // rows are left untouched instead of being overwritten to Paid.
+  const payInvs = selInvs.filter(isPayable);
+  const payTotal = sumAmount(payInvs);
   // Server-side entitlement check (CASH-95) before generating the CSV client-side
   // — a disallowed-tier user calling this button (or the underlying endpoint
   // directly) gets rejected the same way a real mutation endpoint would.
@@ -369,10 +412,27 @@ export default function InvoicesView({ invoices, loading, selectedMonth, onMonth
     );
   };
 
-  const handleConfirmPay = () => {
-    const ids = [...selectedIds], count = ids.length, total = selTotal, nm = nextMonthYM(selectedMonth);
-    onBulkPaid(ids); setSelectedIds(new Set()); setShowPayConfirm(false);
+  // Success UI only after the server confirms — previously the confetti showed
+  // "N paid" even when the request was rejected (403 plan / 500 / network).
+  const runBulk = async (fn, ids) => {
+    try { await fn?.(ids); return true; }
+    catch (e) { console.error(e); onError?.(t("inv_action_failed")); return false; }
+  };
+  const handleConfirmPay = async () => {
+    const ids = payInvs.map(i => i.id), count = ids.length, total = payTotal, nm = nextMonthYM(selectedMonth);
+    setShowPayConfirm(false);
+    if (!ids.length) return;
+    if (!(await runBulk(onBulkPaid, ids))) return;
+    setSelectedIds(new Set());
     setSuccessData({ count, total, nextMonth: nm }); setShowSuccess(true);
+  };
+  const handleBulkUnpaid = async () => {
+    const ids = selInvs.filter(i => !isCreditInv(i)).map(i => i.id);
+    if (ids.length && await runBulk(onBulkUnpaid, ids)) setSelectedIds(new Set());
+  };
+  const handleBulkDelete = async () => {
+    if (!window.confirm(t("inv_bulk_delete_confirm", { n: selectedIds.size }))) return;
+    if (await runBulk(onBulkDelete, [...selectedIds])) setSelectedIds(new Set());
   };
   const modalBg = "rgba(4,8,6,0.8)";
 
@@ -385,6 +445,12 @@ export default function InvoicesView({ invoices, loading, selectedMonth, onMonth
               <button key={mode} onClick={() => setViewMode(mode)} style={{ padding: "4px 12px", borderRadius: 6, border: "none", cursor: "pointer", fontFamily: SANS, fontSize: 12, fontWeight: viewMode === mode ? 600 : 400, background: viewMode === mode ? T.accentTint : "transparent", color: viewMode === mode ? T.accent : T.t2 }}>{mode === "grouped" ? t("inv_grouped") : t("inv_table")}</button>
             ))}
           </div>
+        )}
+        {dupeCount > 0 && (
+          <button onClick={() => setOnlyDupes(v => !v)} aria-pressed={onlyDupes}
+            style={{ display: "flex", alignItems: "center", gap: 5, padding: "6px 10px", borderRadius: 6, background: onlyDupes ? T.amber : T.amberTint, border: `1px solid ${T.amberBdr}`, color: onlyDupes ? T.surf : T.amber, cursor: "pointer", fontFamily: SANS, fontSize: 12, fontWeight: 600 }}>
+            <AlertTriangle size={12} aria-hidden="true" />{t("inv_possible_dups", { n: dupeCount })}
+          </button>
         )}
         <div ref={filterRef} style={{ position: "relative" }}>
           <button onClick={() => setFilterOpen(v => !v)} aria-expanded={filterOpen} style={{ display: "flex", alignItems: "center", gap: 5, padding: "6px 10px", borderRadius: 6, background: activeFilters > 0 ? T.accentTint : "transparent", border: `1px solid ${activeFilters > 0 ? T.accentBdr : T.bdr}`, color: activeFilters > 0 ? T.accent : T.t2, cursor: "pointer", fontFamily: SANS, fontSize: 12, fontWeight: activeFilters > 0 ? 600 : 400 }}>
@@ -449,7 +515,7 @@ export default function InvoicesView({ invoices, loading, selectedMonth, onMonth
           selectedIds={selectedIds} onToggleSelect={toggleSelect} onToggleAll={toggleAll}
           onMarkPaid={onMarkPaid} onSelectAll={ids => setSelectedIds(new Set(ids))}
           onAllPaid={() => setShowCelebration(true)} onEditInvoice={onEditInvoice} onViewAttachment={onViewAttachment}
-          anomalyMap={anomalyMap} onFilterStatus={s => setFilterStatuses(new Set([s]))}
+          anomalyMap={anomalyMap} dupeIds={dupeIds} onFilterStatus={s => setFilterStatuses(new Set([s]))}
           onDeleteInvoice={onDeleteInvoice} onAddSupplier={onAddSupplier} supplierColor={supplierColor} />
       ) : (
         <div className="card" style={{ overflow: "hidden" }}>
@@ -496,9 +562,12 @@ export default function InvoicesView({ invoices, loading, selectedMonth, onMonth
                       )}
                     </div>
                   </div>
-                  <div className="num" style={{ fontSize: 12, color: T.t2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", textAlign: "center" }}>{inv.invoiceNo || "—"}</div>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 4, minWidth: 0 }}>
+                    <span className="num" style={{ fontSize: 12, color: T.t2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{inv.invoiceNo || "—"}</span>
+                    {dupeIds?.has(inv.id) && <DupeBadge inv={inv} />}
+                  </div>
                   <div className="num" style={{ fontSize: 12, color: T.t2, textAlign: "center" }}>{fmtDate(inv.invoiceDate)}</div>
-                  <div className="num" style={{ fontSize: 12, color: isOverdueRow ? T.red : T.t2, fontWeight: isOverdueRow ? 600 : 400, textAlign: "center" }}>{fmtDate(inv.dueDate)}</div>
+                  <div className="num" style={{ fontSize: 12, color: isOverdueRow ? T.red : T.t2, fontWeight: isOverdueRow ? 600 : 400, textAlign: "center" }}>{inv.dueDate ? fmtDate(inv.dueDate) : "—"}</div>
                   <div className="num" style={{ fontSize: 14, fontWeight: 600, color: T.t1, textAlign: "end" }}>{fmt(inv.amount)}</div>
                   <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 1 }}>
                     <span style={{ fontSize: 13 }} aria-hidden="true">{srcInfo ? srcInfo.icon : "📤"}</span>
@@ -508,10 +577,10 @@ export default function InvoicesView({ invoices, loading, selectedMonth, onMonth
                     <StatusPill status={inv.status} />
                   </div>
                   <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 5 }}>
-                    <button onClick={e => { e.stopPropagation(); onMarkPaid?.(inv.id); }}
+                    {!isCreditInv(inv) && <button onClick={e => { e.stopPropagation(); onMarkPaid?.(inv.id); }}
                       style={{ height: 30, padding: "0 10px", border: `1px solid ${isPaid ? T.bdr : T.greenBdr}`, borderRadius: 7, background: isPaid ? T.surf2 : T.greenTint, cursor: "pointer", display: "flex", alignItems: "center", gap: 4, fontFamily: SANS, fontSize: 11, fontWeight: 600, color: isPaid ? T.t3 : T.green, flexShrink: 0 }}>
                       <PaidToggleLabel isPaid={isPaid} t={t} />
-                    </button>
+                    </button>}
                     {inv.attachment_path && (
                       <button onClick={e => { e.stopPropagation(); onViewAttachment?.(inv); }} title={t("inv_preview")} aria-label={t("inv_preview")}
                         style={{ width: 30, height: 30, border: `1px solid ${T.bdr}`, borderRadius: 7, background: T.surf2, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
@@ -546,9 +615,9 @@ export default function InvoicesView({ invoices, loading, selectedMonth, onMonth
       <BulkBar count={selectedIds.size} onClear={() => setSelectedIds(new Set())}
         label={<>{t("inv_selected", { n: selectedIds.size })} · <span className="num" style={{ color: T.t1 }}>{fmt(selTotal)}</span></>}>
         <button className="btn btn-ghost btn-pill" style={{ padding: "7px 14px", opacity: canExportCsv ? 1 : .6 }} title={canExportCsv ? undefined : t("entitlement_locked")} onClick={canExportCsv ? handleExportSelected : onUpgrade}><Download size={12} aria-hidden="true" />{canExportCsv ? t("inv_export") : `🔒 ${t("inv_export")}`}</button>
-        <button className="btn btn-ghost btn-pill" style={{ padding: "7px 14px", opacity: canBulkAct ? 1 : .6 }} title={canBulkAct ? undefined : t("entitlement_locked")} onClick={canBulkAct ? () => { onBulkUnpaid?.([...selectedIds]); setSelectedIds(new Set()); } : onUpgrade}><X size={12} aria-hidden="true" />{canBulkAct ? t("inv_unpaid") : `🔒 ${t("inv_unpaid")}`}</button>
+        <button className="btn btn-ghost btn-pill" style={{ padding: "7px 14px", opacity: canBulkAct ? 1 : .6 }} title={canBulkAct ? undefined : t("entitlement_locked")} onClick={canBulkAct ? handleBulkUnpaid : onUpgrade}><X size={12} aria-hidden="true" />{canBulkAct ? t("inv_unpaid") : `🔒 ${t("inv_unpaid")}`}</button>
         <button className="btn btn-accent btn-pill" style={{ padding: "7px 18px", opacity: canBulkAct ? 1 : .6 }} title={canBulkAct ? undefined : t("entitlement_locked")} onClick={canBulkAct ? () => setShowPayConfirm(true) : onUpgrade}>{canBulkAct ? t("inv_pay_selected") : `🔒 ${t("inv_pay_selected")}`} →</button>
-        <button className="btn btn-danger btn-pill" style={{ padding: "7px 14px", opacity: canBulkAct ? 1 : .6 }} title={canBulkAct ? undefined : t("entitlement_locked")} onClick={canBulkAct ? () => { if (window.confirm(t("inv_bulk_delete_confirm", { n: selectedIds.size }))) { onBulkDelete?.([...selectedIds]); setSelectedIds(new Set()); } } : onUpgrade}>
+        <button className="btn btn-danger btn-pill" style={{ padding: "7px 14px", opacity: canBulkAct ? 1 : .6 }} title={canBulkAct ? undefined : t("entitlement_locked")} onClick={canBulkAct ? handleBulkDelete : onUpgrade}>
           <TrashIcon />{canBulkAct ? t("delete") : `🔒 ${t("delete")}`}
         </button>
       </BulkBar>
@@ -560,12 +629,12 @@ export default function InvoicesView({ invoices, loading, selectedMonth, onMonth
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 18 }}>
               <div>
                 <div style={{ fontFamily: DISPLAY, fontWeight: 700, fontSize: 17, color: T.t1 }}>{t("inv_confirm_title")}</div>
-                <div style={{ fontFamily: SANS, fontSize: 13, color: T.t3, marginTop: 2 }}>{t("inv_confirm_sub", { n: selInvs.length })}</div>
+                <div style={{ fontFamily: SANS, fontSize: 13, color: T.t3, marginTop: 2 }}>{t("inv_confirm_sub", { n: payInvs.length })}</div>
               </div>
               <button onClick={() => setShowPayConfirm(false)} aria-label={t("close")} style={{ background: "none", border: "none", color: T.t3, cursor: "pointer", display: "flex" }}><X size={18} /></button>
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 200, overflowY: "auto", marginBottom: 14 }}>
-              {selInvs.map(inv => (
+              {payInvs.map(inv => (
                 <div key={inv.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 12px", background: T.surf2, borderRadius: 7, border: `1px solid ${T.bdr}` }}>
                   <span aria-hidden="true" style={{ width: 26, height: 26, borderRadius: "50%", background: supplierColor(inv.supplier), display: "flex", alignItems: "center", justifyContent: "center", fontFamily: SANS, fontWeight: 700, fontSize: 11, color: "#fff", flexShrink: 0 }}>{inv.supplier.charAt(0)}</span>
                   <div style={{ flex: 1, minWidth: 0 }}>
@@ -578,7 +647,7 @@ export default function InvoicesView({ invoices, loading, selectedMonth, onMonth
             </div>
             <div style={{ padding: "11px 14px", background: T.accentTint, border: `1px solid ${T.accentBdr}`, borderRadius: 8, marginBottom: 14, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <span style={{ fontFamily: SANS, color: T.accent, fontSize: 13, fontWeight: 500 }}>{t("inv_total")}</span>
-              <span className="num" style={{ fontWeight: 500, fontSize: 20, color: T.accent }}>{fmt(selTotal)}</span>
+              <span className="num" style={{ fontWeight: 500, fontSize: 20, color: T.accent }}>{fmt(payTotal)}</span>
             </div>
             <div style={{ display: "flex", gap: 8 }}>
               <button className="btn btn-ghost" style={{ flex: 1, padding: "11px 0" }} onClick={() => setShowPayConfirm(false)}>{t("cancel")}</button>

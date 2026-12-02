@@ -22,7 +22,7 @@ export function useUpload({ invoices, addInvoice, getSupplier, refreshPlan, onNo
     try {
       const { processPdf, fileToBase64, extractInvoice, translateSupplierName } = await import("../utils/image");
       const { findLaterDuplicates, isLatinOnly } = await import("../utils/invoice");
-      const { calcDueDate, correctSwappedDate } = await import("../utils/dates");
+      const { calcDueDate, correctSwappedDate, toYMD } = await import("../utils/dates");
       const { STATUS } = await import("../constants");
       const { data: { session } } = await supabase.auth.getSession();
 
@@ -62,7 +62,7 @@ export function useUpload({ invoices, addInvoice, getSupplier, refreshPlan, onNo
           invoice_no: ex.invoiceNo || "",
           invoice_date: invoiceDate,
           amount: isCredit ? -rawAmount : rawAmount,
-          due_date: isCredit ? "" : (due ? due.toISOString().split("T")[0] : ""),
+          due_date: isCredit ? "" : (due ? toYMD(due) : ""),
           status: isCredit ? STATUS.CREDIT : STATUS.UNPAID,
           invoice_type: isCredit ? "credit" : "invoice",
           notes: "",

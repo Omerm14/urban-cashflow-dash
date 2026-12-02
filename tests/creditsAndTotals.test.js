@@ -1,0 +1,45 @@
+import { describe, it, expect } from 'vitest';
+import { isCreditInv, isPayable, isPaidInv, invoiceTotals, monthKey, sumAmount } from '../src/utils/invoice.js';
+
+// Screenshot group: 11 invoices (4 of them duplicates) + 1 credit note.
+const row = (status, amount, extra = {}) => ({ status, amount, ...extra });
+
+describe('credit / payable predicates', () => {
+  it('credit is never payable or paid, by status or by invoice_type', () => {
+    expect(isCreditInv(row('Credit', -2549))).toBe(true);
+    expect(isCreditInv(row('credit', -1))).toBe(true);
+    // A credit that the old bug already overwrote to "Paid" is still a credit.
+    expect(isCreditInv(row('Paid', -1, { invoice_type: 'credit' }))).toBe(true);
+    expect(isPayable(row('Credit', -2549))).toBe(false);
+    expect(isPaidInv(row('Paid', -1, { invoice_type: 'credit' }))).toBe(false);
+  });
+  it('unpaid and overdue are payable; paid is not', () => {
+    expect(isPayable(row('Unpaid', 1))).toBe(true);
+    expect(isPayable(row('Overdue', 1))).toBe(true);
+    expect(isPayable(row('Paid', 1))).toBe(false);
+  });
+});
+
+describe('invoiceTotals', () => {
+  it('paid + outstanding + overdue = billed; credits separate; net nets them', () => {
+    const list = [row('Paid', 1000), row('Unpaid', '2890'), row('Overdue', 500), row('Credit', -2549)];
+    const t = invoiceTotals(list);
+    expect(t.billed).toBe(4390);
+    expect(t.paid + t.outstanding + t.overdue).toBe(t.billed);
+    expect(t.credits).toBe(-2549);
+    expect(t.owed).toBe(3390);
+    expect(t.net).toBe(841);
+  });
+  it('coerces string amounts (old group total string-concatenated)', () => {
+    expect(sumAmount([{ amount: '10' }, { amount: 5 }, { amount: null }])).toBe(15);
+  });
+});
+
+describe('monthKey', () => {
+  it('uses the terms cycle date for credits, falls back to issue date when no due date', () => {
+    expect(monthKey({ cycleDate: '2026-12-14', dueDate: null, invoiceDate: '2026-09-15' })).toBe('2026-12');
+    expect(monthKey({ dueDate: '2026-12-14', invoiceDate: '2026-09-01' })).toBe('2026-12');
+    expect(monthKey({ dueDate: null, invoiceDate: '2026-09-01' })).toBe('2026-09');
+    expect(monthKey({})).toBe('');
+  });
+});

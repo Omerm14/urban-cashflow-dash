@@ -95,14 +95,20 @@ exports.bulkUpdateStatus = async (req, res) => {
   if (ids.length > 500) return res.status(400).json({ error: 'Cannot update more than 500 invoices at once' });
   if (!ALLOWED_BULK_STATUSES.has(status)) return res.status(400).json({ error: 'Invalid status' });
 
+  // Credit notes are never Paid/Unpaid: excluding them here (by status AND by
+  // invoice_type, NULL-safe) means a client that still sends a credit id can't
+  // overwrite its Credit status. The response lists the ids actually updated.
   const { data, error } = await supabase
     .from('invoices')
     .update({ status })
     .in('id', ids)
     .eq('user_id', req.user.id)
+    .neq('invoice_type', 'credit')            // NOT NULL column (migration 006)
+    .or('status.is.null,status.not.ilike.credit')
     .select('id');
   if (error) { console.error('[invoices] bulkUpdateStatus error:', error.message); return res.status(500).json({ error: 'Internal server error' }); }
-  res.json({ ok: true, updated: (data || []).length });
+  const updatedIds = (data || []).map(r => r.id);
+  res.json({ ok: true, updated: updatedIds.length, ids: updatedIds });
 };
 
 // GET /api/invoices/export-entitlement

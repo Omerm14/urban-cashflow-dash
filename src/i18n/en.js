@@ -370,6 +370,12 @@ const en = {
   // Invoices (overhaul additions)
   inv_col_source: "Source",
   inv_total: "Total",
+  inv_owed: "Owed",
+  inv_credits: "Credits",
+  inv_possible_dup: "Possible duplicate",
+  inv_possible_dup_hint: "Same supplier and invoice number (or same amount and date) as another invoice. Review and delete the extra copy.",
+  inv_possible_dups: "Possible duplicates ({n})",
+  inv_action_failed: "The action failed. Nothing was changed. Please try again.",
   inv_total_due: "Total due",
   inv_paid_of: "{paid} of {total} paid",
   inv_overdue_of: "{n} overdue",

@@ -3,12 +3,16 @@ import { useT, useLayout, useLang } from "../contexts/AppContexts";
 import { FONT_UI as SANS, FONT_DISPLAY as DISPLAY, FONT_MONO as MONO } from "../theme";
 import { fmt, MONTHS_SHORT } from "../utils/format";
 import { projectMonth } from "../utils/projection";
+import { toYMD } from "../utils/dates";
+import { isPayable, isCreditInv } from "../utils/invoice";
 import { ChevronRight } from "lucide-react";
 import {
   ComposedChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
 } from "recharts";
 
-const isUnpaid = (i) => i.status !== "Paid" && i.status !== "paid";
+// Payable = unpaid/overdue invoices; credit notes are never "due" (they have no
+// due date and are netted into outstanding separately).
+const isUnpaid = isPayable;
 const isPaid = (i) => i.status === "Paid" || i.status === "paid";
 const isOverdue = (i) => i.status === "Overdue" || i.status === "overdue";
 const isCredit = (i) => i.status === "Credit" || i.status === "credit";
@@ -149,10 +153,11 @@ export default function DashboardView({ invoices, suppliers, loading, onPayAll, 
 
   const stats = useMemo(() => {
     const in30 = new Date(now); in30.setDate(in30.getDate() + 30);
-    const in30Str = in30.toISOString().slice(0, 10);
-    const todayStr = now.toISOString().slice(0, 10);
+    const in30Str = toYMD(in30);
+    const todayStr = toYMD(now);
 
-    const outstanding = invoices.filter(isUnpaid).reduce((s, i) => s + Number(i.amount), 0);
+    // Net of credit notes: a credit reduces what is owed to that supplier.
+    const outstanding = invoices.filter(i => isUnpaid(i) || isCreditInv(i)).reduce((s, i) => s + Number(i.amount), 0);
     const overdueInvs = invoices.filter(isOverdue);
     const due30Invs = invoices.filter(i => isUnpaid(i) && i.dueDate && i.dueDate >= todayStr && i.dueDate <= in30Str);
     const paidThisMonth = invoices.filter(i => isPaid(i) && (i.invoice_date || i.invoiceDate || "").startsWith(currentYM)).reduce((s, i) => s + Number(i.amount), 0);
@@ -174,7 +179,7 @@ export default function DashboardView({ invoices, suppliers, loading, onPayAll, 
 
     // Due this week
     const in7 = new Date(now); in7.setDate(in7.getDate() + 7);
-    const in7Str = in7.toISOString().slice(0, 10);
+    const in7Str = toYMD(in7);
     const dueThisWeek = invoices
       .filter(i => i.dueDate && ((isUnpaid(i) && i.dueDate <= in7Str) || (isPaid(i) && i.dueDate >= todayStr && i.dueDate <= in7Str)))
       .sort((a, b) => (a.dueDate || "").localeCompare(b.dueDate || ""))

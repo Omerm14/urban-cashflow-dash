@@ -267,3 +267,33 @@ export const statusStyle = s =>
   s === "Overdue" ? { bg:"#2d0a0a", color:"#f87171", dot:"#ef4444" } :
   s === "Credit"  ? { bg:"#0e3a3a", color:"#2dd4bf", dot:"#14b8a6" } :
                     { bg:"#0b1628", color:"#06b6d4", dot:"#818cf8" };
+
+// ─── Payable / credit predicates (shared by Invoices, Dashboard, App) ──────────
+// A credit note (חשבונית זיכוי) is never "paid" or "due" — it offsets other
+// invoices. Before these helpers, "unpaid" meant "not Paid", so credits were
+// swept into Pay Group / Select all / Pay-All and overwritten to Paid.
+export const isCreditInv = inv => {
+  const s = String(inv?.status || '').toLowerCase();
+  return s === 'credit' || inv?.invoice_type === 'credit' || inv?.invoiceType === 'credit';
+};
+export const isPaidInv = inv => !isCreditInv(inv) && String(inv?.status || '').toLowerCase() === 'paid';
+export const isPayable = inv => !isCreditInv(inv) && !isPaidInv(inv);
+
+export const sumAmount = list => list.reduce((s, i) => s + (Number(i.amount) || 0), 0);
+
+// Month bucket for the grouped view. cycleDate is the computed terms date
+// (kept for credits so a credit sits in the same payment cycle as the invoices
+// it offsets); invoices with no due date fall back to their issue date instead
+// of disappearing from every month.
+export const monthKey = inv => String(inv?.cycleDate || inv?.dueDate || inv?.invoiceDate || '').slice(0, 7);
+
+// Totals for a set of invoices. paid + outstanding + overdue === billed;
+// credits are reported separately (negative) and netted in `net`.
+export const invoiceTotals = list => {
+  const billed      = sumAmount(list.filter(i => !isCreditInv(i)));
+  const paid        = sumAmount(list.filter(isPaidInv));
+  const overdue     = sumAmount(list.filter(i => isPayable(i) && String(i.status).toLowerCase() === 'overdue'));
+  const outstanding = sumAmount(list.filter(i => isPayable(i) && String(i.status).toLowerCase() !== 'overdue'));
+  const credits     = sumAmount(list.filter(isCreditInv));
+  return { billed, paid, outstanding, overdue, credits, owed: outstanding + overdue, net: outstanding + overdue + credits };
+};

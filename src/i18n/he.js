@@ -130,6 +130,12 @@ const he = {
   // Invoices (overhaul additions)
   inv_col_source: "מקור",
   inv_total: "סה\"כ",
+  inv_owed: "לתשלום",
+  inv_credits: "זיכויים",
+  inv_possible_dup: "כפילות אפשרית",
+  inv_possible_dup_hint: "אותו ספק ואותו מספר חשבונית (או אותו סכום ותאריך) כמו חשבונית אחרת. בדקו ומחקו את העותק המיותר.",
+  inv_possible_dups: "כפילויות אפשריות ({n})",
+  inv_action_failed: "הפעולה נכשלה. לא בוצע שינוי. נסו שוב.",
   inv_total_due: "סה\"כ לתשלום",
   inv_paid_of: "{paid} מתוך {total} שולמו",
   inv_overdue_of: "{n} באיחור",
