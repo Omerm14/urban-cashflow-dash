@@ -5,7 +5,10 @@ const storage  = require('./storage');
 // failures (log + continue) so one bad key doesn't block the rest of account cleanup —
 // once the invoice rows are gone below, nothing else can ever discover and reap these
 // files (see CASH-49/CASH-22 GC gaps), so this is the last chance to remove them.
-async function deleteUserAttachments(userId) {
+// Collects the storage objects to delete BEFORE the rows go (the rows are the
+// only record of the paths); the objects themselves are deleted only after
+// every table delete succeeded, so an aborted deletion leaves a working account.
+async function collectUserAttachments(userId) {
   // Paginated: a single select stops at PostgREST's 1000-row cap, and rows past
   // it would leave their files behind forever once the rows are deleted.
   const PAGE = 1000;
@@ -25,7 +28,10 @@ async function deleteUserAttachments(userId) {
     for (const r of data || []) if (!objects.has(r.attachment_path)) objects.set(r.attachment_path, r.attachment_backend);
     if (!data || data.length < PAGE) break;
   }
+  return objects;
+}
 
+async function deleteUserObjects(userId, objects) {
   for (const [attachment_path, attachment_backend] of objects) {
     try {
       await storage.deleteAttachment(attachment_path, attachment_backend);
@@ -63,7 +69,7 @@ const TABLES_TO_DELETE = ['invoices', 'suppliers', 'receivables', 'customers', '
 // user deletion — the caller (account.js / admin.js) already turns a thrown error into a
 // user/admin-facing failure response.
 async function deleteUserData(userId) {
-  await deleteUserAttachments(userId);
+  const objects = await collectUserAttachments(userId);
 
   const failedTables = [];
   for (const table of TABLES_TO_DELETE) {
@@ -79,6 +85,8 @@ async function deleteUserData(userId) {
       `[accountCleanup] aborting Auth user deletion for ${userId}: failed to delete rows from: ${failedTables.join(', ')}`
     );
   }
+
+  await deleteUserObjects(userId, objects);
 
   const { error } = await supabase.auth.admin.deleteUser(userId);
   if (error) throw error;

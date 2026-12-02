@@ -30,7 +30,7 @@ describe('findDuplicates (client)', () => {
 
   it('different suppliers never match; gershayim variants do', () => {
     expect(findDuplicates([inv(1, 'A', 'X1', 1, ''), inv(2, 'B', 'X1', 1, '')]).size).toBe(0);
-    expect(findDuplicates([inv(1, 'ספק בע״מ', 'X1', 1, ''), inv(2, 'ספק בע"מ', '1X', 9, '')]).size).toBe(2);
+    expect(findDuplicates([inv(1, 'ספק בע״מ', 'X1', 1, ''), inv(2, 'ספק בע"מ', '1X', 1, '')]).size).toBe(2);
   });
 
   it('findLaterDuplicates keeps one copy when two new uploads duplicate each other', () => {
@@ -53,6 +53,25 @@ describe('findDuplicates across OCR supplier-name variants', () => {
     const list = [
       { id: 'a', supplier: 'X', supplierGroup: 'X', invoiceNo: '100', amount: 1, invoiceDate: '2026-01-01' },
       { id: 'b', supplier: 'Y', supplierGroup: 'Y', invoiceNo: '100', amount: 1, invoiceDate: '2026-01-01' },
+    ];
+    expect(findDuplicates(list).size).toBe(0);
+  });
+});
+
+describe('dedup false-positive guards (code review)', () => {
+  it('different raw numbers with the same canonical key and different amounts are NOT duplicates', async () => {
+    const { findDuplicates } = await import('../src/utils/invoice.js');
+    const list = [
+      { id: 'a', supplier: 'X', invoiceNo: '1-2', amount: 100, invoiceDate: '2026-01-01' },
+      { id: 'b', supplier: 'X', invoiceNo: '2-1', amount: 250, invoiceDate: '2026-01-05' },
+    ];
+    expect(findDuplicates(list).size).toBe(0);
+  });
+  it('amount+date fallback does not pair different raw suppliers that share a group', async () => {
+    const { findDuplicates } = await import('../src/utils/invoice.js');
+    const list = [
+      { id: 'a', supplier: 'ארגל אקספרס', supplierGroup: 'ארגל', invoiceNo: '', amount: 500, invoiceDate: '2026-11-01' },
+      { id: 'b', supplier: 'ארגל שיווק', supplierGroup: 'ארגל', invoiceNo: '', amount: 500, invoiceDate: '2026-11-01' },
     ];
     expect(findDuplicates(list).size).toBe(0);
   });

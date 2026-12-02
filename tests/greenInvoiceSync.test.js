@@ -15,13 +15,17 @@ const setup = ({ alreadyImported = new Set() } = {}) => {
     from: table => {
       const st = {};
       const b = {
-        select: () => b, limit: () => b, like: () => b,
+        select: () => b, limit: () => b, like: () => b, order: () => b, range: () => b,
         eq: (c, v) => { st[c] = v; return b; },
         insert: row => { if (table === 'invoices') inserted.push(row); return table === 'sync_events' ? { then: r => r({ error: null }) } : b; },
         single: () => table === 'integrations'
           ? Promise.resolve({ data: { cancel_requested: false }, error: null })
           : Promise.resolve({ data: { id: 'x' }, error: null }),
         then: r => {
+          if (table === 'invoices' && st.sync_source === 'green_invoice') {
+            lookups.push({ ...st });
+            return r({ data: [...alreadyImported].map(source_file => ({ source_file })), error: null });
+          }
           if (table === 'invoices' && st.source_file) {
             lookups.push({ ...st });
             return r({ data: alreadyImported.has(st.source_file) ? [{ id: 'old' }] : [], error: null });

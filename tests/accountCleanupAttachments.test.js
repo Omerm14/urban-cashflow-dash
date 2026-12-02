@@ -142,3 +142,22 @@ describe('accountCleanup.js deleteUserData — logos and pagination', () => {
     expect(deleteAttachment).toHaveBeenCalledWith('u1/last.pdf', 'supabase');
   });
 });
+
+describe('accountCleanup.js deleteUserData — ordering', () => {
+  it('deletes no storage object when a table delete fails (account stays usable)', async () => {
+    const self = {
+      select: () => self, eq: () => self, not: () => self, order: () => self, range: () => self,
+      delete: () => ({ eq: () => Promise.resolve({ error: { message: 'fk violation' } }) }),
+      then: (r) => r({ data: [{ attachment_path: 'u1/a.pdf', attachment_backend: 'supabase' }], error: null }),
+    };
+    mockModule(supabasePath, { from: () => self, auth: { admin: { deleteUser: () => Promise.resolve({ error: null }) } } });
+    const deleteAttachment = vi.fn().mockResolvedValue(undefined);
+    const listKeysWithPrefix = vi.fn().mockResolvedValue(['logos/u1/1.png']);
+    mockModule(storagePath, { deleteAttachment, listKeysWithPrefix, activeBackend: () => 'supabase' });
+    const { deleteUserData } = freshRequire('../server/lib/accountCleanup.js');
+
+    await expect(deleteUserData('u1')).rejects.toThrow();
+    expect(deleteAttachment).not.toHaveBeenCalled();
+    expect(listKeysWithPrefix).not.toHaveBeenCalled();
+  });
+});

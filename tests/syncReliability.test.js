@@ -31,7 +31,8 @@ describe('processFile always returns { saved, skipped }', () => {
     const events = [];
     const { processFile } = freshSync({ extract: async () => { throw new Error('Claude 400: bad image'); }, events });
     const res = await processFile(Buffer.from('x'), 'scan.pdf', 'application/pdf', 'u1', [], 'int1', 'google_drive');
-    expect(res).toEqual({ saved: [], skipped: 0 });
+    // failed:1 → counted in the run's errors so last_sync holds and the file is retried.
+    expect(res).toEqual({ saved: [], skipped: 0, failed: 1 });
     const { saved, skipped } = res; // the destructure every caller does
     expect(saved.length + skipped).toBe(0);
     expect(events.some(e => e.event_type === 'ocr_failed' && e.user_id === 'u1')).toBe(true);

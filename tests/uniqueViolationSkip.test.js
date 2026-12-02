@@ -14,7 +14,7 @@ const setup = (insertError) => {
     from: table => {
       let payload;
       const b = {
-        select: () => b, limit: () => b, like: () => b, eq: () => b,
+        select: () => b, limit: () => b, like: () => b, eq: () => b, order: () => b, range: () => b,
         insert: row => {
           if (table === 'sync_events') { events.push(row.event_type || row.type || row); return { then: r => r({ error: null }) }; }
           payload = row; return b;

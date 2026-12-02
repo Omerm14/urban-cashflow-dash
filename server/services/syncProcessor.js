@@ -103,11 +103,16 @@ const matchSupplier = (name, suppliers) => {
 // invoice_no is compared by canonInvoiceNo() (server/lib/invoiceKey.js), not raw
 // text: RTL OCR returns "266000658SI" for "SI266000658", and the raw compare
 // let those through as new invoices.
+const rawInvoiceNo = s => String(s ?? '').normalize('NFKC').toUpperCase().replace(/[^0-9A-Z\u05D0-\u05EA]/g, '');
 const classifyDuplicateMatch = (candidate, existing, strict = false) => {
   const candSup = supplierKey(candidate.supplier);
   const sameSupplier = inv => supplierKey(inv.supplier) === candSup;
+  // A canonical-key match whose raw numbers differ ("1-2" vs "2-1", "12-345"
+  // vs "123-45") is only trusted when the amount matches too; otherwise two
+  // different invoices would be silently dropped as one.
   const hasExactMatch = Boolean(canonInvoiceNo(candidate.invoice_no)) && existing.some(inv => sameSupplier(inv) &&
-    sameInvoiceNo(candidate.invoice_no, inv.invoice_no));
+    sameInvoiceNo(candidate.invoice_no, inv.invoice_no) &&
+    (rawInvoiceNo(candidate.invoice_no) === rawInvoiceNo(inv.invoice_no) || Number(inv.amount) === Number(candidate.amount)));
   if (hasExactMatch) return 'exact';
   if (strict) return null;
   const hasFuzzyMatch = existing.some(inv => sameSupplier(inv) &&
@@ -162,6 +167,24 @@ exports.parseAmount = parseAmount;
 // Media types Claude accepts. Anything else (HEIC from iPhones, TIFF, ...) is
 // rejected by the API with a non-retryable 400; skip it up front with a clear
 // sync event instead of failing the whole run.
+// Bounded retries. A failed file/message (OCR error, page save error, download
+// error) counts toward the run's `errors`, which holds last_sync so it is
+// retried next run. After MAX_ITEM_ATTEMPTS failures it stops counting, so one
+// permanently broken item can't freeze the cursor forever.
+const MAX_ITEM_ATTEMPTS = 3;
+const countPriorFailures = async (userId, eventType, field, value) => {
+  try {
+    const { count, error } = await supabase.from('sync_events')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', userId).eq('event_type', eventType).eq(field, value);
+    return error ? 0 : (count || 0);
+  } catch { return 0; }
+};
+// true when this failure should hold the cursor (attempts remain).
+const isRetryableFailure = async (userId, eventType, field, value) =>
+  (await countPriorFailures(userId, eventType, field, value)) < MAX_ITEM_ATTEMPTS - 1;
+exports.MAX_ITEM_ATTEMPTS = MAX_ITEM_ATTEMPTS;
+
 // Postgres unique_violation — raised by invoices_dedup_key (migration 005).
 const isUniqueViolation = err => err?.code === '23505';
 exports.isUniqueViolation = isUniqueViolation;
@@ -182,9 +205,15 @@ const processFile = async (buffer, filename, mediaType, userId, suppliers, integ
   // File-level dedup (documented in CLAUDE.md but never implemented): the exact
   // same bytes already produced an invoice for this user → skip before paying
   // for OCR. Catches re-uploads / re-shares under a different filename.
-  const { data: sameFile } = await supabase.from('invoices').select('id')
-    .eq('user_id', userId).eq('file_hash', fileHash).limit(1);
-  if (sameFile?.length) {
+  // A prior ocr_failed for these bytes means the earlier import may be partial
+  // (one page's save failed): don't skip, re-run — saved pages are caught by
+  // content dedup, the missing ones get imported.
+  const [{ data: sameFile }, priorFailures] = await Promise.all([
+    supabase.from('invoices').select('id').eq('user_id', userId).eq('file_hash', fileHash).limit(1),
+    countPriorFailures(userId, 'ocr_failed', 'file_hash', fileHash),
+  ]);
+  const retryable = priorFailures < MAX_ITEM_ATTEMPTS - 1;
+  if (sameFile?.length && priorFailures === 0) {
     console.log(`[sync] identical file already imported, skipped: ${filename}`);
     logSyncEvent(integrationId, userId, 'dedup_skipped', { source_file: filename, file_hash: fileHash });
     return { saved: [], skipped: 1 };
@@ -195,8 +224,9 @@ const processFile = async (buffer, filename, mediaType, userId, suppliers, integ
   } catch (err) {
     console.error(`[sync] extract failed for ${filename}:`, err.message);
     logSyncEvent(integrationId, userId, 'ocr_failed', { source_file: filename, file_hash: fileHash, error_message: err.message });
-    return { saved: [], skipped: 0 };
+    return { saved: [], skipped: 0, failed: retryable ? 1 : 0 };
   }
+  let pageFailed = false;
 
   const results = [];
   let skipped = 0;
@@ -291,6 +321,7 @@ const processFile = async (buffer, filename, mediaType, userId, suppliers, integ
       }
       console.error(`[sync] save failed for ${pageLabel}:`, error.message);
       logSyncEvent(integrationId, userId, 'ocr_failed', { source_file: pageLabel, file_hash: fileHash, error_message: error.message });
+      pageFailed = true;
       continue;
     }
 
@@ -315,7 +346,7 @@ const processFile = async (buffer, filename, mediaType, userId, suppliers, integ
     results.push(data);
   }
 
-  return { saved: results, skipped };
+  return { saved: results, skipped, failed: pageFailed && retryable ? 1 : 0 };
 };
 exports.processFile = processFile;
 
@@ -672,13 +703,14 @@ exports.syncGoogleDrive = async (integration, userId) => {
       try {
         const resp   = await drive.files.get({ fileId: file.id, alt: 'media' }, { responseType: 'arraybuffer' });
         const buffer = Buffer.from(resp.data);
-        const { saved, skipped: contentSkipped } = await processFile(
+        const { saved, skipped: contentSkipped, failed = 0 } = await processFile(
           buffer, file.name, file.mimeType, userId, suppliers,
           integration.id, 'google_drive', { folder_id: folderId, drive_file_id: file.id },
         );
+        errors += failed;
         return { file, saved, contentSkipped };
       } catch (err) {
-        errors++;
+        if (await isRetryableFailure(userId, 'download_failed', 'source_file', file.name)) errors++;
         console.error(`[sync:drive] ${file.name}:`, err.message);
         logSyncEvent(integration.id, userId, 'download_failed', { source_file: file.name, error_message: err.message });
         return { file, saved: [], contentSkipped: 0 };
@@ -745,21 +777,22 @@ const processGmailMessage = async (gmail, msg, userId, suppliers, integration) =
   const { data: message } = await gmail.users.messages.get({ userId: 'me', id: msg.id, format: 'full' });
   const parts = collectGmailAttachmentParts(message.payload);
   const saved = [];
-  let skipped = 0;
+  let skipped = 0, failed = 0;
   for (const part of parts) {
     if (!part.body?.attachmentId) continue;
     const { data: att } = await gmail.users.messages.attachments.get({
       userId: 'me', messageId: msg.id, id: part.body.attachmentId,
     });
     const buffer = Buffer.from(att.data, 'base64url');
-    const { saved: partSaved, skipped: contentSkipped } = await processFile(
+    const { saved: partSaved, skipped: contentSkipped, failed: partFailed = 0 } = await processFile(
       buffer, part.filename, gmailPartMediaType(part), userId, suppliers,
       integration.id, 'gmail', { message_id: msg.id, thread_id: message.threadId },
     );
     saved.push(...partSaved);
     skipped += contentSkipped;
+    failed += partFailed;
   }
-  return { saved, skipped };
+  return { saved, skipped, failed };
 };
 
 exports.syncGmail = async (integration, userId) => {
@@ -840,15 +873,16 @@ exports.syncGmail = async (integration, userId) => {
       try {
         return await processGmailMessage(gmail, msg, userId, suppliers, integration);
       } catch (err) {
-        errors++;
+        if (await isRetryableFailure(userId, 'download_failed', 'source_file', `msg:${msg.id}`)) errors++;
         console.error(`[sync:gmail] msg ${msg.id}:`, err.message);
         logSyncEvent(integration.id, userId, 'download_failed', { source_file: `msg:${msg.id}`, error_message: err.message });
         return { saved: [], skipped: 0 };
       }
     }));
-    for (const { saved, skipped: contentSkipped } of batchResults) {
+    for (const { saved, skipped: contentSkipped, failed = 0 } of batchResults) {
       added += saved.length;
       skipped += contentSkipped;
+      errors += failed;
     }
   }
 
@@ -884,11 +918,12 @@ exports.processGmailMessageBatch = async (integration, userId, messages) => {
     const chunk = messages.slice(i, i + CONCURRENCY);
     await Promise.all(chunk.map(async msg => {
       try {
-        const { saved, skipped: contentSkipped } = await processGmailMessage(gmail, msg, userId, suppliers, integration);
+        const { saved, skipped: contentSkipped, failed = 0 } = await processGmailMessage(gmail, msg, userId, suppliers, integration);
         results.push(...saved);
         skipped += contentSkipped;
+        errors += failed;
       } catch (err) {
-        errors++;
+        if (await isRetryableFailure(userId, 'download_failed', 'source_file', `msg:${msg.id}`)) errors++;
         console.error(`[sync:gmail:batch] msg ${msg.id}:`, err.message);
         logSyncEvent(integration.id, userId, 'download_failed', { source_file: `msg:${msg.id}`, error_message: err.message });
       }
@@ -918,6 +953,23 @@ const GI_BACKDATE_WINDOW_DAYS = 60;
 // source_file `green_invoice_<id>`). Without this check, expenses with no
 // number were fuzzy-matched and re-imported as "possible duplicate" on every
 // sync with a rolling lookback.
+// All green_invoice_<id> source_files already imported for this user, in one
+// paginated pass — a per-expense lookup made thousands of serial queries per
+// run and could exceed the 60s function limit.
+const getImportedGreenInvoiceIds = async userId => {
+  const ids = new Set();
+  for (let from = 0; ; from += SEEN_FILES_PAGE_SIZE) {
+    const { data, error } = await supabase.from('invoices').select('source_file')
+      .eq('user_id', userId).eq('sync_source', 'green_invoice')
+      .order('id').range(from, from + SEEN_FILES_PAGE_SIZE - 1);
+    if (error) throw new Error(`Green Invoice imported-id lookup failed: ${error.message}`);
+    (data || []).forEach(r => { if (r.source_file) ids.add(r.source_file); });
+    if (!data || data.length < SEEN_FILES_PAGE_SIZE) break;
+  }
+  return ids;
+};
+exports.getImportedGreenInvoiceIds = getImportedGreenInvoiceIds;
+
 const greenInvoiceAlreadyImported = async (userId, docId) => {
   const { data } = await supabase.from('invoices').select('id')
     .eq('user_id', userId).eq('source_file', `green_invoice_${docId}`).limit(1);
@@ -978,13 +1030,16 @@ exports.syncGreenInvoice = async (integration, userId) => {
   const suppliers = await getSuppliers(userId);
   let added = 0, skipped = 0, errors = 0;
 
-  for (const doc of items) {
-    if (await isCancelRequested(integration.id, userId)) {
-      return { added, skipped, filesFound: items.length, errors, cancelled: true };
-    }
-    if (doc.id != null && await greenInvoiceAlreadyImported(userId, doc.id)) {
+  const importedIds = await getImportedGreenInvoiceIds(userId);
+  for (let idx = 0; idx < items.length; idx++) {
+    const doc = items[idx];
+    if (doc.id != null && importedIds.has(`green_invoice_${doc.id}`)) {
       skipped++;
       continue;
+    }
+    // Checked per NEW expense (already-imported ones cost nothing above).
+    if (await isCancelRequested(integration.id, userId)) {
+      return { added, skipped, filesFound: items.length, errors, cancelled: true };
     }
     const supplierName = doc.supplier?.name || '';
     const sup          = matchSupplier(supplierName, suppliers);
@@ -1102,14 +1157,15 @@ exports.processGoogleDriveFileBatch = async (integration, userId, files) => {
       try {
         const resp   = await drive.files.get({ fileId: file.id, alt: 'media' }, { responseType: 'arraybuffer' });
         const buffer = Buffer.from(resp.data);
-        const { saved, skipped: contentSkipped } = await processFile(
+        const { saved, skipped: contentSkipped, failed = 0 } = await processFile(
           buffer, file.name, file.mimeType, userId, suppliers,
           integration.id, 'google_drive', { folder_id: folderId, drive_file_id: file.id },
         );
         results.push(...saved);
         skipped += contentSkipped;
+        errors += failed;
       } catch (err) {
-        errors++;
+        if (await isRetryableFailure(userId, 'download_failed', 'source_file', file.name)) errors++;
         console.error(`[sync:drive:batch] ${file.name}:`, err.message);
         logSyncEvent(integration.id, userId, 'download_failed', { source_file: file.name, error_message: err.message });
       }

@@ -176,10 +176,19 @@ const norm    = s => s?.normalize('NFC').toLowerCase().trim().replace(/[״"""]/g
 // are still compared. New manual uploads already carry the matched name.
 const dupeSupplierKey = inv => supplierKey(inv.supplierGroup || inv.supplier);
 
+const rawInvoiceNo = s => String(s ?? '').normalize('NFKC').toUpperCase().replace(/[^0-9A-Z\u05D0-\u05EA]/g, '');
+
 const isDupePair = (a, b) => {
   if (dupeSupplierKey(a) !== dupeSupplierKey(b)) return false;
   const aNo = canonInvoiceNo(a.invoiceNo), bNo = canonInvoiceNo(b.invoiceNo);
-  if (aNo && bNo) return sameInvoiceNo(a.invoiceNo, b.invoiceNo);
+  // A canonical-only match ("1-2" vs "2-1") also needs the same amount — the
+  // raw numbers differ, so it could be two different invoices.
+  if (aNo && bNo) return sameInvoiceNo(a.invoiceNo, b.invoiceNo) &&
+    (rawInvoiceNo(a.invoiceNo) === rawInvoiceNo(b.invoiceNo) || Number(a.amount) === Number(b.amount));
+  // The weak amount+date fallback only within the exact same supplier name —
+  // the grouping name can come from a loose substring/word match and would
+  // otherwise pair two different companies.
+  if (supplierKey(a.supplier) !== supplierKey(b.supplier)) return false;
   return Number(a.amount) === Number(b.amount) && (a.invoiceDate || '') === (b.invoiceDate || '');
 };
 

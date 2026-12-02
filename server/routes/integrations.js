@@ -709,7 +709,8 @@ exports.processSyncJob = async (req, res) => {
 
   if (done && !wasCancelled) {
     await supabase.from('integrations').update({
-      last_sync:     nextLastSync(job.created_at || new Date()) || new Date().toISOString(),
+      // Failed (still-retryable) files hold the cursor, same as a direct run.
+      ...(nextLastSync(job.created_at || new Date(), { errors: newErrors }) ? { last_sync: nextLastSync(job.created_at || new Date(), { errors: newErrors }) } : {}),
       sync_count:    (integration.sync_count || 0) + newAdded,
       status:        'connected',
       error_message: null,

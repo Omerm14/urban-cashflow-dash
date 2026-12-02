@@ -182,7 +182,8 @@ exports.runSync = async (req, res) => {
         await supabase.from('integrations').update({
           // The job's file list was taken when it was created; anything added
           // since must still be picked up, so the cursor is the job's start.
-          last_sync: nextLastSync(claimed.created_at || new Date()) || new Date().toISOString(),
+          // Failed (still-retryable) files hold the cursor, same as a direct run.
+          ...(nextLastSync(claimed.created_at || new Date(), { errors: newErrors }) ? { last_sync: nextLastSync(claimed.created_at || new Date(), { errors: newErrors }) } : {}),
           sync_count: (integration.sync_count || 0) + newAdded,
           status: 'connected', error_message: null, error_count: 0,
         }).eq('id', integration.id);
