@@ -9,9 +9,13 @@
 const LAST_SYNC_OVERLAP_MS = 5 * 60 * 1000;
 
 // Returns the ISO string to store, or null when last_sync must NOT advance
-// (cancelled, blocked, or some items failed to download — retry them next run).
+// (cancelled, blocked, listing truncated, or some items failed to download —
+// retry them next run).
 const nextLastSync = (runStartedAt, result = {}) => {
   if (result.cancelled || result.blocked) return null;
+  // Listing hit its page cap: items older than what was listed were never seen.
+  // Advancing the cursor would skip them forever, so keep it.
+  if (result.truncated) return null;
   if ((result.errors || 0) > 0) return null;
   const start = runStartedAt instanceof Date ? runStartedAt.getTime() : new Date(runStartedAt).getTime();
   if (!Number.isFinite(start)) return new Date().toISOString();

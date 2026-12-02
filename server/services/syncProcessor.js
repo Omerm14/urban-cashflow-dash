@@ -456,6 +456,23 @@ const getSeenDriveSources = async userId => {
   }
   return { ids, legacyNames };
 };
+// Every Gmail-sourced invoice's sync_source_meta, paginated past PostgREST's
+// 1000-row cap (rows past it were treated as unseen and re-downloaded).
+const getImportedGmailRows = async userId => {
+  const rows = [];
+  for (let from = 0; ; from += SEEN_FILES_PAGE_SIZE) {
+    const { data, error } = await supabase.from('invoices')
+      .select('sync_source_meta')
+      .eq('user_id', userId).eq('sync_source', 'gmail')
+      .order('id')
+      .range(from, from + SEEN_FILES_PAGE_SIZE - 1);
+    if (error) { console.error('[sync] seen-gmail fetch failed:', error.message); break; }
+    rows.push(...(data || []));
+    if (!data || data.length < SEEN_FILES_PAGE_SIZE) break;
+  }
+  return rows;
+};
+exports.getImportedGmailRows = getImportedGmailRows;
 const isSeenDriveFile = (seen, file) => seen.ids.has(file.id) || seen.legacyNames.has(String(file.name || '').toLowerCase());
 exports.getSeenDriveSources = getSeenDriveSources;
 exports.isSeenDriveFile = isSeenDriveFile;
@@ -524,7 +541,7 @@ const DRIVE_LIST_MAX_PAGES  = 10;   // up to 2000 files listed per run
 const DRIVE_PROCESS_PER_RUN = 50;   // matches the previous default cap; overflow hands off to sync_jobs
 
 const GMAIL_LIST_PAGE_SIZE = 200;
-const GMAIL_LIST_MAX_PAGES = 10;    // up to 2000 messages listed per run
+const GMAIL_LIST_MAX_PAGES = 25;    // up to 5000 message ids listed per run (ids only — cheap)
 const GMAIL_PROCESS_PER_RUN = 50;   // mirrors DRIVE_PROCESS_PER_RUN; overflow hands off to sync_jobs
 
 // `truncated: true` means MAX_PAGES was exhausted while the API still had a
@@ -687,7 +704,7 @@ exports.syncGoogleDrive = async (integration, userId) => {
     else console.log(`[sync:drive] ${leftover.length} file(s) handed off to sync_jobs for continuation`);
   }
 
-  return { added, skipped, filesFound: files.length, errors };
+  return { added, skipped, filesFound: files.length, errors, truncated: truncated || undefined };
 };
 
 // ─── Gmail sync ──────────────────────────────────────────────────────────────
@@ -798,11 +815,7 @@ exports.syncGmail = async (integration, userId) => {
   // Pre-filter: skip messages already represented by an invoice from a prior sync
   // (e.g. a "resync" that clears last_sync) — mirrors syncGoogleDrive's seenFiles
   // filter so re-running a sync with no new mail doesn't re-pay for OCR.
-  const { data: importedRows } = await supabase
-    .from('invoices')
-    .select('sync_source_meta')
-    .eq('user_id', userId)
-    .eq('sync_source', 'gmail');
+  const importedRows = await getImportedGmailRows(userId);
   const { toProcess, skippedIds } = partitionSeenGmailMessages(messages, importedRows);
   skippedIds.forEach(id => {
     console.log(`[sync:gmail] skipping already-imported message: ${id}`);
@@ -852,7 +865,7 @@ exports.syncGmail = async (integration, userId) => {
     else console.log(`[sync:gmail] ${leftover.length} message(s) handed off to sync_jobs for continuation`);
   }
 
-  return { added, skipped, filesFound: messages.length, errors };
+  return { added, skipped, filesFound: messages.length, errors, truncated: truncated || undefined };
 };
 
 // Resumes a chunked Gmail sync_jobs row — mirrors processGoogleDriveFileBatch's
