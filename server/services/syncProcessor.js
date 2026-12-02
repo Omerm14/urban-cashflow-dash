@@ -1099,13 +1099,17 @@ exports.processWhatsAppMedia = async (integration, userId, mediaId, filename, mi
   if (!api_token) throw new Error('WHATSAPP_API_TOKEN not configured on server');
 
   // Check idempotency — skip if already processed (sync_source_meta lives on invoices, not sync_events)
-  const { data: existing } = await supabase
+  // .limit(1), not .maybeSingle(): a multi-page PDF saves several rows with the
+  // same wa_message_id, and maybeSingle() errors on >1 row (data null), which
+  // made a Meta webhook retry re-import every page.
+  const { data: existingRows, error: idemErr } = await supabase
     .from('invoices')
     .select('id')
     .eq('user_id', userId)
     .contains('sync_source_meta', { wa_message_id: waMessageId })
-    .maybeSingle();
-  if (existing) {
+    .limit(1);
+  if (idemErr) throw new Error(`WhatsApp idempotency check failed: ${idemErr.message}`);
+  if (existingRows?.length) {
     console.log(`[sync:whatsapp] already processed message ${waMessageId}`);
     return null;
   }
