@@ -23,7 +23,7 @@ const DATE_RULE = `INVOICE DATE — Israeli format is DD/MM/YYYY or DD/MM/YY (da
 
 const CREDIT_RULE = `TYPE — use "credit" ONLY if the document title/header explicitly says חשבונית זיכוי, מסמך זיכוי, or Credit Note. Regular invoices that mention a refund in a line item are still "invoice". Default: "invoice".`;
 
-const COMMON_FIELDS = `INVOICE NUMBER: the number next to חשבונית מס׳ / מספר חשבונית / Invoice No.
+const COMMON_FIELDS = `INVOICE NUMBER: the number next to חשבונית מס׳ / מספר חשבונית / Invoice No. Copy it exactly as printed, in left-to-right reading order (e.g. "SI266000658", not "266000658SI"); keep its letters and digits, do not add or drop characters.
 AMOUNT: the final total (סה"כ לתשלום / Total) as a positive number.`;
 
 // Single image (JPG, PNG, rendered PDF page, WhatsApp attachment)

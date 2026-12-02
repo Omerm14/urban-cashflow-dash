@@ -5,6 +5,7 @@ const storage    = require('../lib/storage');
 const { extractFromBuffer } = require('../lib/extraction');
 const { mergeTokenUpdate } = require('../lib/mergeTokenUpdate');
 const { isDriveId } = require('../lib/validate');
+const { canonInvoiceNo, sameInvoiceNo, supplierKey } = require('../lib/invoiceKey');
 
 // ─── Date / due-date helpers (mirror of src/utils/dates.js) ─────────────────
 
@@ -43,7 +44,6 @@ const calcDueDate = (invoiceDate, terms) => {
 // ─── Supplier matching (mirror of src/utils/invoice.js) ─────────────────────
 
 const norm     = s => s?.normalize('NFC').toLowerCase().trim().replace(/[״"""]/g, '"') ?? '';
-const normSup  = s => s?.toLowerCase().replace(/[.,\s]+$/, '').trim() || '';
 const STOP     = new Set(['בע"מ', 'בעמ', 'ובע"מ']);
 
 const matchSupplier = (name, suppliers) => {
@@ -90,10 +90,15 @@ const matchSupplier = (name, suppliers) => {
 // collide here), or null (no match). isDuplicate() below collapses this to a
 // boolean for existing callers/tests; processFile uses the distinction so a
 // fuzzy-only match is flagged for review instead of silently dropped (CASH-13).
+//
+// invoice_no is compared by canonInvoiceNo() (server/lib/invoiceKey.js), not raw
+// text: RTL OCR returns "266000658SI" for "SI266000658", and the raw compare
+// let those through as new invoices.
 const classifyDuplicateMatch = (candidate, existing, strict = false) => {
-  const sameSupplier = inv => normSup(inv.supplier) === normSup(candidate.supplier);
-  const hasExactMatch = existing.some(inv => sameSupplier(inv) &&
-    inv.invoice_no && candidate.invoice_no && inv.invoice_no.trim() === candidate.invoice_no.trim());
+  const candSup = supplierKey(candidate.supplier);
+  const sameSupplier = inv => supplierKey(inv.supplier) === candSup;
+  const hasExactMatch = Boolean(canonInvoiceNo(candidate.invoice_no)) && existing.some(inv => sameSupplier(inv) &&
+    sameInvoiceNo(candidate.invoice_no, inv.invoice_no));
   if (hasExactMatch) return 'exact';
   if (strict) return null;
   const hasFuzzyMatch = existing.some(inv => sameSupplier(inv) &&
@@ -303,6 +308,17 @@ const findDuplicateCandidates = async (userId, candidate) => {
       supabase.from('invoices').select('supplier,invoice_no,amount,invoice_date,source_file')
         .eq('user_id', userId).eq('invoice_no', invoiceNo)
     );
+    // Reordered/reformatted variants ("266000658SI" vs "SI266000658") never
+    // equal the raw string, so also pull rows containing the longest digit run;
+    // classifyDuplicateMatch() then compares canonical keys. Digits only, so the
+    // value is safe to embed in the LIKE pattern.
+    const longestDigits = (invoiceNo.match(/[0-9]+/g) || []).sort((a, b) => b.length - a.length)[0];
+    if (longestDigits && longestDigits.length >= 4) {
+      lookups.push(
+        supabase.from('invoices').select('supplier,invoice_no,amount,invoice_date,source_file')
+          .eq('user_id', userId).like('invoice_no', `%${longestDigits}%`).limit(50)
+      );
+    }
   }
   if (candidate.amount != null) {
     lookups.push(

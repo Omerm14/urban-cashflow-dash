@@ -1,3 +1,4 @@
+import { canonInvoiceNo, sameInvoiceNo, supplierKey } from "./invoiceKey.js";
 // True when the string has Latin letters and no Hebrew characters — used to trigger
 // the translation fallback before supplier matching.
 export const isLatinOnly = s =>
@@ -162,21 +163,55 @@ export const getAmountAnomaly = (invoice, allInvoices) => {
 };
 
 // Canonical form: NFC, lowercase, all quote variants → ASCII "
-const normSup = s => s?.toLowerCase().replace(/[.,\s]+$/, '').trim() || '';
 const norm    = s => s?.normalize('NFC').toLowerCase().trim().replace(/[״"""]/g, '"') ?? '';
 
+// Two invoices are duplicates when they share a supplier and:
+//  - their invoice numbers match after canonicalisation (sameInvoiceNo — catches
+//    RTL-reordered "266000658SI" vs "SI266000658"), or
+//  - amount + invoice date match AND at least one of them has no invoice number.
+// Two different non-empty invoice numbers are never a duplicate — that was a
+// false positive (two same-day deliveries for the same amount).
+const isDupePair = (a, b) => {
+  if (supplierKey(a.supplier) !== supplierKey(b.supplier)) return false;
+  const aNo = canonInvoiceNo(a.invoiceNo), bNo = canonInvoiceNo(b.invoiceNo);
+  if (aNo && bNo) return sameInvoiceNo(a.invoiceNo, b.invoiceNo);
+  return Number(a.amount) === Number(b.amount) && (a.invoiceDate || '') === (b.invoiceDate || '');
+};
+
+// Buckets by supplier so comparisons stay within one supplier's invoices
+// instead of O(n²) over the whole account.
+const bySupplier = invoices => {
+  const m = new Map();
+  for (const inv of invoices) {
+    const k = supplierKey(inv.supplier);
+    if (!m.has(k)) m.set(k, []);
+    m.get(k).push(inv);
+  }
+  return m;
+};
+
+// Every invoice that has a duplicate anywhere in the list (both sides flagged).
 export const findDuplicates = invoices => {
   const dupeIds = new Set();
-  for (let i = 0; i < invoices.length; i++) {
-    for (let j = i + 1; j < invoices.length; j++) {
-      const a = invoices[i], b = invoices[j];
-      const sameSup    = normSup(a.supplier) === normSup(b.supplier);
-      const exactMatch = sameSup && a.invoiceNo && b.invoiceNo && a.invoiceNo.trim() === b.invoiceNo.trim();
-      const fuzzyMatch = sameSup && Number(a.amount) === Number(b.amount) && a.invoiceDate === b.invoiceDate;
-      if (exactMatch || fuzzyMatch) { dupeIds.add(a.id); dupeIds.add(b.id); }
-    }
+  for (const group of bySupplier(invoices).values()) {
+    for (let i = 0; i < group.length; i++)
+      for (let j = i + 1; j < group.length; j++)
+        if (isDupePair(group[i], group[j])) { dupeIds.add(group[i].id); dupeIds.add(group[j].id); }
   }
   return dupeIds;
+};
+
+// Only the LATER copy of each duplicate (list order). Used by manual upload so
+// that two new uploads which duplicate each other keep one copy instead of
+// dropping both.
+export const findLaterDuplicates = invoices => {
+  const later = new Set();
+  for (const group of bySupplier(invoices).values()) {
+    for (let j = 1; j < group.length; j++)
+      for (let i = 0; i < j; i++)
+        if (!later.has(group[i].id) && isDupePair(group[i], group[j])) { later.add(group[j].id); break; }
+  }
+  return later;
 };
 
 export const matchSupplier = (name, suppliers) => {

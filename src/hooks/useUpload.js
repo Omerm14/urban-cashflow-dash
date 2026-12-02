@@ -21,7 +21,7 @@ export function useUpload({ invoices, addInvoice, getSupplier, refreshPlan, onNo
     setExtractMsg({ text: t("upload_processing", { n: files.length }), ok: null });
     try {
       const { processPdf, fileToBase64, extractInvoice, translateSupplierName } = await import("../utils/image");
-      const { findDuplicates, isLatinOnly } = await import("../utils/invoice");
+      const { findLaterDuplicates, isLatinOnly } = await import("../utils/invoice");
       const { calcDueDate, correctSwappedDate } = await import("../utils/dates");
       const { STATUS } = await import("../constants");
       const { data: { session } } = await supabase.auth.getSession();
@@ -70,7 +70,7 @@ export function useUpload({ invoices, addInvoice, getSupplier, refreshPlan, onNo
         }});
       }));
       const withTempIds = candidates.map((c, i) => ({ ...c.candidate, id: `__new_${i}`, invoiceNo: c.candidate.invoice_no, invoiceDate: c.candidate.invoice_date }));
-      const dupeSet = findDuplicates([...invoices, ...withTempIds]);
+      const dupeSet = findLaterDuplicates([...invoices, ...withTempIds]);
       const toAdd = candidates.filter((_, i) => !dupeSet.has(`__new_${i}`));
       const contentDupes = candidates.length - toAdd.length;
 
