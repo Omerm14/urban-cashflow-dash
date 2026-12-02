@@ -121,7 +121,7 @@ describe('account.js deleteAccount', () => {
     mockSupabase({
       from: () => ({
         delete: () => ({ eq: () => Promise.resolve({ data: null, error: null }) }),
-        select: () => ({ eq: () => ({ not: () => Promise.resolve({ data: [], error: null }) }) }),
+        select: () => ({ eq: () => ({ not: () => ({ order: () => ({ range: () => Promise.resolve({ data: [], error: null }) }) }) }) }),
       }),
       auth: { admin: { deleteUser: () => Promise.resolve({ error: { message: LEAK } }) } },
     });

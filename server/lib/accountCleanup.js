@@ -6,23 +6,44 @@ const storage  = require('./storage');
 // once the invoice rows are gone below, nothing else can ever discover and reap these
 // files (see CASH-49/CASH-22 GC gaps), so this is the last chance to remove them.
 async function deleteUserAttachments(userId) {
-  const { data: invoices, error } = await supabase
-    .from('invoices')
-    .select('attachment_path, attachment_backend')
-    .eq('user_id', userId)
-    .not('attachment_path', 'is', null);
-
-  if (error) {
-    console.error('[accountCleanup] failed to list attachments for deletion:', error.message);
-    return;
+  // Paginated: a single select stops at PostgREST's 1000-row cap, and rows past
+  // it would leave their files behind forever once the rows are deleted.
+  const PAGE = 1000;
+  const objects = new Map(); // path → backend (multi-page PDFs share one path)
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await supabase
+      .from('invoices')
+      .select('attachment_path, attachment_backend')
+      .eq('user_id', userId)
+      .not('attachment_path', 'is', null)
+      .order('id')
+      .range(from, from + PAGE - 1);
+    if (error) {
+      console.error('[accountCleanup] failed to list attachments for deletion:', error.message);
+      break;
+    }
+    for (const r of data || []) if (!objects.has(r.attachment_path)) objects.set(r.attachment_path, r.attachment_backend);
+    if (!data || data.length < PAGE) break;
   }
 
-  for (const { attachment_path, attachment_backend } of invoices || []) {
+  for (const [attachment_path, attachment_backend] of objects) {
     try {
       await storage.deleteAttachment(attachment_path, attachment_backend);
     } catch (err) {
       console.error(`[accountCleanup] failed to delete attachment ${attachment_path}:`, err.message);
     }
+  }
+
+  // Company logos (logos/<userId>/…) have no invoice row and GC exempts the
+  // logos/ prefix, so account deletion is the only place they can be removed.
+  try {
+    const logoKeys = await storage.listKeysWithPrefix(`logos/${userId}/`);
+    for (const key of logoKeys) {
+      try { await storage.deleteAttachment(key, storage.activeBackend()); }
+      catch (err) { console.error(`[accountCleanup] failed to delete logo ${key}:`, err.message); }
+    }
+  } catch (err) {
+    console.error('[accountCleanup] failed to list logos for deletion:', err.message);
   }
 }
 

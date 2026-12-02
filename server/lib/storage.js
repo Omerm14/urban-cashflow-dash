@@ -151,5 +151,29 @@ exports.listAllKeys = async ({ withMeta = false } = {}) => {
   return keys;
 };
 
+// Every key under a prefix (e.g. "logos/<userId>/") on the active backend.
+exports.listKeysWithPrefix = async (prefix) => {
+  const clean = prefix.replace(/\/+$/, '');
+  if (activeBackend() === 'r2') {
+    const { ListObjectsV2Command } = require('@aws-sdk/client-s3');
+    const keys = [];
+    let token;
+    do {
+      const out = await r2Client().send(new ListObjectsV2Command({ Bucket: r2Bucket(), Prefix: `${clean}/`, ContinuationToken: token }));
+      (out.Contents || []).forEach(o => keys.push(o.Key));
+      token = out.IsTruncated ? out.NextContinuationToken : undefined;
+    } while (token);
+    return keys;
+  }
+  const keys = [];
+  for (let offset = 0; ; offset += 1000) {
+    const { data, error } = await supabase.storage.from(BUCKET).list(clean, { limit: 1000, offset });
+    if (error) throw new Error(error.message);
+    (data || []).filter(e => e.id).forEach(e => keys.push(`${clean}/${e.name}`));
+    if (!data || data.length < 1000) break;
+  }
+  return keys;
+};
+
 exports.activeBackend = activeBackend;
 exports.BUCKET = BUCKET;

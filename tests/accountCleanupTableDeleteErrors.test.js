@@ -35,7 +35,7 @@ function makeSupabase({ invoices = [], deleteErrors = {}, deleteUserSpy } = {}) 
       select: () => { type = 'select'; return self; },
       delete: () => { type = 'delete'; return self; },
       eq: () => self,
-      not: () => self,
+      not: () => self, order: () => self, range: () => self,
       then: (resolve) => {
         if (type === 'select' && table === 'invoices') return resolve({ data: invoices, error: null });
         if (type === 'delete' && deleteErrors[table]) return resolve({ data: null, error: deleteErrors[table] });
@@ -125,7 +125,7 @@ describe('accountCleanup.js deleteUserData — per-table delete error handling',
           select: () => { type = 'select'; return self; },
           delete: () => { type = 'delete'; return self; },
           eq: (col, val) => { if (type === 'delete') deletes.push({ table, col, val }); return self; },
-          not: () => self,
+          not: () => self, order: () => self, range: () => self, order: () => self, range: () => self,
           then: (resolve) => resolve({ data: type === 'select' ? [] : null, error: null }),
         };
         return self;
