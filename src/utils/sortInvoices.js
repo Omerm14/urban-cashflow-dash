@@ -1,7 +1,7 @@
 // Client-side sorting for the Invoices view (table + grouped).
 // Pure + side-effect free so it can be unit-tested and reused.
 
-export const SORT_KEYS = ["dueDate", "invoiceDate", "amount", "supplier", "status", "invoiceNo", "source"];
+export const SORT_KEYS = ["uploaded", "dueDate", "invoiceDate", "amount", "supplier", "status", "invoiceNo", "source"];
 
 // Urgency order: the things a user needs to act on come first when ascending.
 const STATUS_RANK = { overdue: 0, unpaid: 1, credit: 2, paid: 3 };
@@ -13,6 +13,7 @@ function valueOf(inv, key) {
     case "amount": { const n = Number(inv.amount); return Number.isFinite(n) ? n : null; }
     case "status": { const r = STATUS_RANK[String(inv.status || "").toLowerCase()]; return r ?? null; }
     case "source": return inv.sync_source || "manual";
+    case "uploaded": { const ts = Date.parse(inv.created_at ?? inv.createdAt ?? ""); return Number.isFinite(ts) ? ts : null; }
     case "dueDate":
     case "invoiceDate": return inv[key] ? String(inv[key]).slice(0, 10) : null; // ISO dates sort lexically
     default: return isBlank(inv[key]) ? null : String(inv[key]);

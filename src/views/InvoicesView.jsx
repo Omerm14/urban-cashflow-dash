@@ -25,13 +25,15 @@ const PILL_WIDTH = 104;
 const SOURCE_LABELS = { google_drive: { icon: "📁", label: "Drive" }, gmail: { icon: "✉️", label: "Gmail" }, whatsapp: { icon: "💬", label: "WA" }, green_invoice: { icon: "🧾", label: "GI" } };
 const isPaidStatus = (s) => s === "Paid" || s === "paid";
 const SORT_STORAGE_KEY = "cf.invoices.sort";
-const SORT_LABEL_KEYS = { dueDate: "inv_col_due", invoiceDate: "inv_col_issued", amount: "inv_col_amount", supplier: "inv_col_supplier", status: "inv_col_status", invoiceNo: "inv_col_invoice", source: "inv_col_source" };
+// Newest uploads first out of the box — the most common thing users look for.
+const DEFAULT_SORT = { key: "uploaded", dir: "desc" };
+const SORT_LABEL_KEYS = { uploaded: "inv_sort_uploaded", dueDate: "inv_col_due", invoiceDate: "inv_col_issued", amount: "inv_col_amount", supplier: "inv_col_supplier", status: "inv_col_status", invoiceNo: "inv_col_invoice", source: "inv_col_source" };
 const readSavedSort = () => {
   try {
     const v = JSON.parse(localStorage.getItem(SORT_STORAGE_KEY) || "null");
     if (v && SORT_KEYS.includes(v.key) && (v.dir === "asc" || v.dir === "desc")) return v;
   } catch { /* storage unavailable */ }
-  return { key: null, dir: "asc" };
+  return DEFAULT_SORT;
 };
 
 
@@ -461,7 +463,7 @@ export default function InvoicesView({ invoices, loading, selectedMonth, onMonth
                 {[null, ...SORT_KEYS].map(k => {
                   const active = sort.key === k;
                   return (
-                    <button key={k || "default"} role="menuitemradio" aria-checked={active} onClick={() => setSort(prev => ({ key: k, dir: k && prev.key === k ? prev.dir : (k === "amount" ? "desc" : "asc") }))}
+                    <button key={k || "default"} role="menuitemradio" aria-checked={active} onClick={() => setSort(prev => ({ key: k, dir: k && prev.key === k ? prev.dir : (k === "amount" || k === "uploaded" ? "desc" : "asc") }))}
                       style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "6px 8px", background: active ? T.accentTint : "transparent", border: "none", borderRadius: 5, cursor: "pointer", textAlign: "start", fontFamily: SANS, fontSize: 12, color: active ? T.accent : T.t1, fontWeight: active ? 600 : 400 }}>
                       {k ? t(SORT_LABEL_KEYS[k]) : t("inv_sort_default")}
                       {active && <Check size={12} aria-hidden="true" />}

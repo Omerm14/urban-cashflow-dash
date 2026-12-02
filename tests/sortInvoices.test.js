@@ -38,6 +38,17 @@ describe("sortInvoices", () => {
     expect(ids(sortInvoices(data, "invoiceNo", "asc"))).toEqual([2, 1, 4, 3]);
   });
 
+  it("sorts by upload time, newest first, blanks last", () => {
+    const up = [
+      inv(1, { created_at: "2026-11-01T10:00:00+00:00" }),
+      inv(2, { created_at: null }),
+      inv(3, { created_at: "2026-12-02T09:30:00.123456+00:00" }),
+      inv(4, { created_at: "2026-12-02T09:29:59+00:00" }),
+    ];
+    expect(ids(sortInvoices(up, "uploaded", "desc"))).toEqual([3, 4, 1, 2]);
+    expect(ids(sortInvoices(up, "uploaded", "asc"))).toEqual([1, 4, 3, 2]);
+  });
+
   it("treats missing source as manual", () => {
     expect(ids(sortInvoices(data, "source", "asc"))).toEqual([2, 4, 1, 3]);
   });
