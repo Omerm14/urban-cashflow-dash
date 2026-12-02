@@ -8,9 +8,10 @@ import TermsPicker from "../components/TermsPicker";
 import ListSkeleton from "../components/ListSkeleton";
 import BulkBar from "../components/BulkBar";
 import SuccessOverlay from "../components/SuccessOverlay";
+import { sortInvoices, groupBySupplier, SORT_KEYS } from "../utils/sortInvoices";
 import {
   Calendar, Filter, X, Check, CheckCircle2, AlertTriangle, Zap, Paperclip, Pencil, Download, Clock,
-  ChevronLeft, ChevronRight,
+  ChevronLeft, ChevronRight, ArrowUpDown, ArrowUp, ArrowDown,
 } from "lucide-react";
 
 const currentYM = () => {
@@ -23,6 +24,15 @@ const PILL_WIDTH = 104;
 
 const SOURCE_LABELS = { google_drive: { icon: "📁", label: "Drive" }, gmail: { icon: "✉️", label: "Gmail" }, whatsapp: { icon: "💬", label: "WA" }, green_invoice: { icon: "🧾", label: "GI" } };
 const isPaidStatus = (s) => s === "Paid" || s === "paid";
+const SORT_STORAGE_KEY = "cf.invoices.sort";
+const SORT_LABEL_KEYS = { dueDate: "inv_col_due", invoiceDate: "inv_col_issued", amount: "inv_col_amount", supplier: "inv_col_supplier", status: "inv_col_status", invoiceNo: "inv_col_invoice", source: "inv_col_source" };
+const readSavedSort = () => {
+  try {
+    const v = JSON.parse(localStorage.getItem(SORT_STORAGE_KEY) || "null");
+    if (v && SORT_KEYS.includes(v.key) && (v.dir === "asc" || v.dir === "desc")) return v;
+  } catch { /* storage unavailable */ }
+  return { key: null, dir: "asc" };
+};
 
 
 function TrashIcon({ size = 12 }) {
@@ -156,7 +166,7 @@ function SupplierGroup({ supplier, invoices, selectedIds, onToggleSelect, onTogg
   );
 }
 
-function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, selectedIds, onToggleSelect, onToggleAll, onMarkPaid, onSelectAll, onAllPaid, onEditInvoice, onViewAttachment, anomalyMap, onDeleteInvoice, onAddSupplier, supplierColor, onFilterStatus }) {
+function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, selectedIds, onToggleSelect, onToggleAll, onMarkPaid, onSelectAll, onAllPaid, onEditInvoice, onViewAttachment, anomalyMap, onDeleteInvoice, onAddSupplier, supplierColor, onFilterStatus, sort }) {
   const T = useT();
   const { isMobile } = useLayout();
   const { t } = useLang();
@@ -213,7 +223,7 @@ function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, sele
   const overdueAmount = monthInvoices.filter(i => i.status === "Overdue" || i.status === "overdue").reduce((s, i) => s + Number(i.amount), 0);
   const prevAllPaid = useRef(false);
   useEffect(() => { if (allPaid && !prevAllPaid.current && monthInvoices.length > 0) onAllPaid(); prevAllPaid.current = allPaid; }, [allPaid]); // eslint-disable-line react-hooks/exhaustive-deps
-  const groups = Object.entries(monthInvoices.reduce((acc, inv) => { (acc[inv.supplier] = acc[inv.supplier] || []).push(inv); return acc; }, {})).sort(([a], [b]) => a.localeCompare(b));
+  const groups = groupBySupplier(monthInvoices, sort?.key, sort?.dir);
 
   return (
     <div>
@@ -320,6 +330,18 @@ export default function InvoicesView({ invoices, loading, selectedMonth, onMonth
   const [filterStatuses, setFilterStatuses] = useState(new Set());
   const [filterSuppliers, setFilterSuppliers] = useState(new Set());
   const filterRef = useRef(null);
+  const [sort, setSort] = useState(readSavedSort);
+  const [sortOpen, setSortOpen] = useState(false);
+  const sortRef = useRef(null);
+  useEffect(() => { try { localStorage.setItem(SORT_STORAGE_KEY, JSON.stringify(sort)); } catch { /* ignore */ } }, [sort]);
+  useEffect(() => {
+    if (!sortOpen) return;
+    const h = (e) => { if (sortRef.current && !sortRef.current.contains(e.target)) setSortOpen(false); };
+    document.addEventListener("mousedown", h);
+    return () => document.removeEventListener("mousedown", h);
+  }, [sortOpen]);
+  // Header click: asc → desc → back to default order.
+  const cycleSort = (key) => setSort(prev => prev.key !== key ? { key, dir: "asc" } : prev.dir === "asc" ? { key, dir: "desc" } : { key: null, dir: "asc" });
   useEffect(() => {
     if (!filterOpen) return;
     const h = (e) => { if (filterRef.current && !filterRef.current.contains(e.target)) setFilterOpen(false); };
@@ -332,11 +354,11 @@ export default function InvoicesView({ invoices, loading, selectedMonth, onMonth
   const toggleStatus = (s) => setFilterStatuses(prev => { const n = new Set(prev); n.has(s) ? n.delete(s) : n.add(s); return n; });
   const toggleSupplier = (s) => setFilterSuppliers(prev => { const n = new Set(prev); n.has(s) ? n.delete(s) : n.add(s); return n; });
   const activeFilters = filterStatuses.size + filterSuppliers.size;
-  const filteredInvoices = invoices.filter(inv => {
+  const filteredInvoices = sortInvoices(invoices.filter(inv => {
     if (filterStatuses.size > 0 && !filterStatuses.has(inv.status)) return false;
     if (filterSuppliers.size > 0 && !filterSuppliers.has(inv.supplier)) return false;
     return true;
-  });
+  }), sort.key, sort.dir);
   const overdueThisMonth = invoices.filter(inv => inv.dueDate?.startsWith(selectedMonth) && (inv.status === "Overdue" || inv.status === "overdue"));
 
   useEffect(() => {
@@ -428,6 +450,38 @@ export default function InvoicesView({ invoices, loading, selectedMonth, onMonth
             </div>
           )}
         </div>
+        <div ref={sortRef} style={{ position: "relative" }}>
+          <button onClick={() => setSortOpen(v => !v)} aria-expanded={sortOpen} aria-haspopup="menu" style={{ display: "flex", alignItems: "center", gap: 5, padding: "6px 10px", borderRadius: 6, background: sort.key ? T.accentTint : "transparent", border: `1px solid ${sort.key ? T.accentBdr : T.bdr}`, color: sort.key ? T.accent : T.t2, cursor: "pointer", fontFamily: SANS, fontSize: 12, fontWeight: sort.key ? 600 : 400, whiteSpace: "nowrap" }}>
+            {sort.key ? (sort.dir === "asc" ? <ArrowUp size={12} aria-hidden="true" /> : <ArrowDown size={12} aria-hidden="true" />) : <ArrowUpDown size={12} strokeWidth={1.75} aria-hidden="true" />}
+            {t("inv_sort")}{sort.key ? `: ${t(SORT_LABEL_KEYS[sort.key])}` : ""}
+          </button>
+          {sortOpen && (
+            <div role="menu" style={{ position: "absolute", top: 36, insetInlineStart: 0, width: 220, background: T.surf, border: `1px solid ${T.bdr2}`, borderRadius: 10, boxShadow: "var(--shadow-pop)", zIndex: 200, overflow: "hidden", animation: "scaleIn 0.15s cubic-bezier(.16,1,.3,1)" }}>
+              <div style={{ padding: "6px 8px" }}>
+                {[null, ...SORT_KEYS].map(k => {
+                  const active = sort.key === k;
+                  return (
+                    <button key={k || "default"} role="menuitemradio" aria-checked={active} onClick={() => setSort(prev => ({ key: k, dir: k && prev.key === k ? prev.dir : (k === "amount" ? "desc" : "asc") }))}
+                      style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "6px 8px", background: active ? T.accentTint : "transparent", border: "none", borderRadius: 5, cursor: "pointer", textAlign: "start", fontFamily: SANS, fontSize: 12, color: active ? T.accent : T.t1, fontWeight: active ? 600 : 400 }}>
+                      {k ? t(SORT_LABEL_KEYS[k]) : t("inv_sort_default")}
+                      {active && <Check size={12} aria-hidden="true" />}
+                    </button>
+                  );
+                })}
+              </div>
+              {sort.key && (
+                <div style={{ display: "flex", gap: 4, padding: "6px 8px 8px", borderTop: `1px solid ${T.bdr}` }}>
+                  {["asc", "desc"].map(d => (
+                    <button key={d} onClick={() => setSort(prev => ({ ...prev, dir: d }))} aria-pressed={sort.dir === d}
+                      style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 4, padding: "5px 6px", borderRadius: 5, border: `1px solid ${sort.dir === d ? T.accentBdr : T.bdr}`, background: sort.dir === d ? T.accentTint : "transparent", color: sort.dir === d ? T.accent : T.t2, cursor: "pointer", fontFamily: SANS, fontSize: 11, fontWeight: sort.dir === d ? 600 : 400 }}>
+                      {d === "asc" ? <ArrowUp size={11} aria-hidden="true" /> : <ArrowDown size={11} aria-hidden="true" />}{t(d === "asc" ? "inv_sort_asc" : "inv_sort_desc")}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
         {selectedIds.size > 0 && <button onClick={() => setSelectedIds(new Set())} style={{ display: "flex", alignItems: "center", gap: 5, padding: "6px 10px", borderRadius: 6, background: "transparent", border: `1px solid ${T.redBdr}`, color: T.red, cursor: "pointer", fontFamily: SANS, fontSize: 12 }}><X size={12} aria-hidden="true" />{t("notif_clear")}</button>}
         <div style={{ display: "flex", alignItems: "center", gap: 8, marginInlineStart: "auto" }}>
           {overdueThisMonth.length > 0 && (
@@ -450,23 +504,33 @@ export default function InvoicesView({ invoices, loading, selectedMonth, onMonth
           onMarkPaid={onMarkPaid} onSelectAll={ids => setSelectedIds(new Set(ids))}
           onAllPaid={() => setShowCelebration(true)} onEditInvoice={onEditInvoice} onViewAttachment={onViewAttachment}
           anomalyMap={anomalyMap} onFilterStatus={s => setFilterStatuses(new Set([s]))}
-          onDeleteInvoice={onDeleteInvoice} onAddSupplier={onAddSupplier} supplierColor={supplierColor} />
+          onDeleteInvoice={onDeleteInvoice} onAddSupplier={onAddSupplier} supplierColor={supplierColor} sort={sort} />
       ) : (
         <div className="card" style={{ overflow: "hidden" }}>
           <div style={{ display: "grid", gridTemplateColumns: "44px minmax(160px,1.6fr) 120px 96px 96px 120px 80px 100px 200px", alignItems: "center", padding: "0 16px", height: 38, background: T.surf2, borderBottom: `1px solid ${T.bdr}` }}>
             {[
               { label: "", align: "center" },
-              { label: t("inv_col_supplier"), align: "start" },
-              { label: t("inv_col_invoice"), align: "center" },
-              { label: t("inv_col_issued"), align: "center" },
-              { label: t("inv_col_due"), align: "center" },
-              { label: t("inv_col_amount"), align: "end" },
-              { label: t("inv_col_source"), align: "center" },
-              { label: t("inv_col_status"), align: "center" },
+              { label: t("inv_col_supplier"), align: "start", key: "supplier" },
+              { label: t("inv_col_invoice"), align: "center", key: "invoiceNo" },
+              { label: t("inv_col_issued"), align: "center", key: "invoiceDate" },
+              { label: t("inv_col_due"), align: "center", key: "dueDate" },
+              { label: t("inv_col_amount"), align: "end", key: "amount" },
+              { label: t("inv_col_source"), align: "center", key: "source" },
+              { label: t("inv_col_status"), align: "center", key: "status" },
               { label: "", align: "end" },
-            ].map((h, i) => (
-              <div key={i} style={{ fontFamily: SANS, fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.08em", color: T.t3, textAlign: h.align }}>{h.label}</div>
-            ))}
+            ].map((h, i) => {
+              const base = { fontFamily: SANS, fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.08em", color: T.t3 };
+              if (!h.key) return <div key={i} style={{ ...base, textAlign: h.align }}>{h.label}</div>;
+              const active = sort.key === h.key;
+              const Icon = !active ? ArrowUpDown : sort.dir === "asc" ? ArrowUp : ArrowDown;
+              return (
+                <button key={i} onClick={() => cycleSort(h.key)} aria-label={`${t("inv_sort")}: ${h.label}${active ? ` (${t(sort.dir === "asc" ? "inv_sort_asc" : "inv_sort_desc")})` : ""}`}
+                  style={{ ...base, color: active ? T.accent : T.t3, background: "none", border: "none", padding: 0, cursor: "pointer", display: "flex", alignItems: "center", gap: 3, justifyContent: h.align === "start" ? "flex-start" : h.align === "end" ? "flex-end" : "center", minWidth: 0 }}>
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{h.label}</span>
+                  <Icon size={10} style={{ opacity: active ? 1 : 0.45, flexShrink: 0 }} aria-hidden="true" />
+                </button>
+              );
+            })}
           </div>
           {filteredInvoices.map(inv => {
             const isSel = selectedIds.has(inv.id);
