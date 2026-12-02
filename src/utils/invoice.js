@@ -171,8 +171,13 @@ const norm    = s => s?.normalize('NFC').toLowerCase().trim().replace(/[״"""]/g
 //  - amount + invoice date match AND at least one of them has no invoice number.
 // Two different non-empty invoice numbers are never a duplicate — that was a
 // false positive (two same-day deliveries for the same amount).
+// Same supplier = same grouping name (the matched saved supplier, see
+// supplierGroupName / useInvoiceData), so OCR spelling variants of one supplier
+// are still compared. New manual uploads already carry the matched name.
+const dupeSupplierKey = inv => supplierKey(inv.supplierGroup || inv.supplier);
+
 const isDupePair = (a, b) => {
-  if (supplierKey(a.supplier) !== supplierKey(b.supplier)) return false;
+  if (dupeSupplierKey(a) !== dupeSupplierKey(b)) return false;
   const aNo = canonInvoiceNo(a.invoiceNo), bNo = canonInvoiceNo(b.invoiceNo);
   if (aNo && bNo) return sameInvoiceNo(a.invoiceNo, b.invoiceNo);
   return Number(a.amount) === Number(b.amount) && (a.invoiceDate || '') === (b.invoiceDate || '');
@@ -183,7 +188,7 @@ const isDupePair = (a, b) => {
 const bySupplier = invoices => {
   const m = new Map();
   for (const inv of invoices) {
-    const k = supplierKey(inv.supplier);
+    const k = dupeSupplierKey(inv);
     if (!m.has(k)) m.set(k, []);
     m.get(k).push(inv);
   }

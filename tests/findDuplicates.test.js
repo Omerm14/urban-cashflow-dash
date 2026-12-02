@@ -38,3 +38,22 @@ describe('findDuplicates (client)', () => {
     expect(findLaterDuplicates(list)).toEqual(new Set(['__new_1']));
   });
 });
+
+describe('findDuplicates across OCR supplier-name variants', () => {
+  it('flags a reordered-number pair whose supplier names differ only by spelling, once grouped', async () => {
+    const { findDuplicates } = await import('../src/utils/invoice.js');
+    const list = [
+      { id: 'a', supplier: 'אילנס שיווק והפצה', supplierGroup: 'אילנס שיווק והפצה', invoiceNo: 'SI266000658', amount: 4120, invoiceDate: '2026-10-05' },
+      { id: 'b', supplier: 'אילנס שיווק והפצה בע"מ', supplierGroup: 'אילנס שיווק והפצה', invoiceNo: '266000658SI', amount: 4120, invoiceDate: '2026-10-05' },
+    ];
+    expect([...findDuplicates(list)].sort()).toEqual(['a', 'b']);
+  });
+  it('different saved suppliers are never compared', async () => {
+    const { findDuplicates } = await import('../src/utils/invoice.js');
+    const list = [
+      { id: 'a', supplier: 'X', supplierGroup: 'X', invoiceNo: '100', amount: 1, invoiceDate: '2026-01-01' },
+      { id: 'b', supplier: 'Y', supplierGroup: 'Y', invoiceNo: '100', amount: 1, invoiceDate: '2026-01-01' },
+    ];
+    expect(findDuplicates(list).size).toBe(0);
+  });
+});
