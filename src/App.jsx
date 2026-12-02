@@ -199,7 +199,8 @@ export default function App() {
       const mon = Number(inv.dueDate.slice(5, 7)) - 1;
       const key = `${MONTHS_SHORT[mon]} '${String(year).slice(2)}`;
       if (!map[key]) map[key] = { month: key, _year: year, _mon: mon };
-      map[key][inv.supplier] = (map[key][inv.supplier] || 0) + Number(inv.amount || 0);
+      const g = inv.supplierGroup || inv.supplier;
+      map[key][g] = (map[key][g] || 0) + Number(inv.amount || 0);
     });
     return Object.values(map)
       .sort((a, b) => a._year !== b._year ? a._year - b._year : a._mon - b._mon)

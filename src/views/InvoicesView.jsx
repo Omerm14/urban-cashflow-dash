@@ -26,6 +26,9 @@ const SOURCE_LABELS = { google_drive: { icon: "📁", label: "Drive" }, gmail: {
 const isPaidStatus = (s) => s === "Paid" || s === "paid";
 
 
+// Invoices are grouped under their matched saved supplier (see useInvoiceData).
+const groupName = inv => inv.supplierGroup || inv.supplier;
+
 function TrashIcon({ size = 12 }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M9 6V4h6v2"/></svg>;
 }
@@ -66,7 +69,7 @@ function SupplierGroup({ supplier, invoices, selectedIds, onToggleSelect, onTogg
   const totals = invoiceTotals(invoices);
   const total = totals.net;
   const checkRef = useRef(null);
-  const supplierAnomaly = anomalyMap?.get(supplier);
+  const supplierAnomaly = anomalyMap?.get(supplier) || anomalyMap?.get(invoices[0]?.supplier);
   const supplierUnmatched = invoices[0] && invoices[0].supplier && invoices[0].supplierMatched === false;
   useEffect(() => { if (checkRef.current) checkRef.current.indeterminate = someSel; }, [someSel]);
 
@@ -243,7 +246,7 @@ function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, sele
   const creditAmount = mt.credits;
   const prevAllPaid = useRef(false);
   useEffect(() => { if (allPaid && !prevAllPaid.current && monthInvoices.length > 0) onAllPaid(); prevAllPaid.current = allPaid; }, [allPaid]); // eslint-disable-line react-hooks/exhaustive-deps
-  const groups = Object.entries(monthInvoices.reduce((acc, inv) => { (acc[inv.supplier] = acc[inv.supplier] || []).push(inv); return acc; }, {})).sort(([a], [b]) => a.localeCompare(b));
+  const groups = Object.entries(monthInvoices.reduce((acc, inv) => { const g = groupName(inv); (acc[g] = acc[g] || []).push(inv); return acc; }, {})).sort(([a], [b]) => a.localeCompare(b));
 
   return (
     <div>
@@ -343,7 +346,7 @@ export default function InvoicesView({ invoices, loading, selectedMonth, onMonth
   const T = useT();
   const { isMobile, isTablet } = useLayout();
   const { t } = useLang();
-  const supplierList = [...new Set(invoices.map(i => i.supplier))];
+  const supplierList = [...new Set(invoices.map(groupName))];
   const palette = chartPalette(T.isDark);
   const supplierColor = supplierColorProp || (name => palette[Math.max(supplierList.indexOf(name), 0) % palette.length]);
   const [viewMode, setViewMode] = useState("grouped");
@@ -373,7 +376,7 @@ export default function InvoicesView({ invoices, loading, selectedMonth, onMonth
   const filteredInvoices = invoices.filter(inv => {
     if (onlyDupes && !dupeIds?.has(inv.id)) return false;
     if (filterStatuses.size > 0 && !filterStatuses.has(inv.status)) return false;
-    if (filterSuppliers.size > 0 && !filterSuppliers.has(inv.supplier)) return false;
+    if (filterSuppliers.size > 0 && !filterSuppliers.has(groupName(inv))) return false;
     return true;
   });
   const overdueThisMonth = invoices.filter(inv => monthKey(inv) === selectedMonth && (inv.status === "Overdue" || inv.status === "overdue"));

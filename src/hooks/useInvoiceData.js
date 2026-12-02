@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { STATUS, PALETTE } from "../constants";
 import { calcDueDate, toYM, toYMD } from "../utils/dates";
-import { findDuplicates, matchSupplier, getMissingSuppliers, getSupplierMonthlyAnomalies } from "../utils/invoice";
+import { findDuplicates, matchSupplier, supplierGroupName, getMissingSuppliers, getSupplierMonthlyAnomalies } from "../utils/invoice";
 import { fetchAllRows } from "../utils/fetchAllRows";
 import { supabase } from "../lib/supabase";
 import { useAuth } from "../contexts/AuthContext";
@@ -178,6 +178,10 @@ export const useInvoiceData = () => {
         cycleDate:       termsDate || null,
         status,
         supplierMatched: sup !== null || !inv.supplier,
+        // Display/grouping name: OCR spells one supplier several ways ("אילנס
+        // שיווק" / "אילנס שיווק והפצה בע\"מ"); group them under the saved
+        // supplier they already match for terms. Raw `supplier` is unchanged.
+        supplierGroup:   supplierGroupName(inv.supplier, sup),
       };
     });
   }, [invoices, suppliers]);
@@ -201,14 +205,15 @@ export const useInvoiceData = () => {
     computed.filter(i => i.status !== STATUS.PAID && i.dueDate).forEach(inv => {
       const ym = toYM(inv.dueDate);
       if (!map[ym]) map[ym] = {};
-      map[ym][inv.supplier] = (map[ym][inv.supplier] || 0) + Number(inv.amount);
+      const g = inv.supplierGroup || inv.supplier;
+      map[ym][g] = (map[ym][g] || 0) + Number(inv.amount);
     });
     return Object.entries(map)
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([ym, sups]) => ({ ym, sups, total: Object.values(sups).reduce((s, v) => s + v, 0) }));
   }, [computed]);
 
-  const allNames = useMemo(() => [...new Set(computed.map(i => i.supplier))], [computed]);
+  const allNames = useMemo(() => [...new Set(computed.map(i => i.supplierGroup || i.supplier))], [computed]);
 
   const color = useCallback(
     name => PALETTE[allNames.indexOf(name) % PALETTE.length],

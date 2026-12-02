@@ -214,6 +214,14 @@ export const findLaterDuplicates = invoices => {
   return later;
 };
 
+// Name an invoice is grouped and charted under: the saved supplier it matches
+// (pass the already-matched supplier, or the list to match against), else its
+// raw OCR name.
+export const supplierGroupName = (name, supOrList) => {
+  const sup = Array.isArray(supOrList) ? matchSupplier(name, supOrList) : supOrList;
+  return sup?.name || name;
+};
+
 export const matchSupplier = (name, suppliers) => {
   if (!name || !suppliers?.length) return null;
   const n = norm(name);
