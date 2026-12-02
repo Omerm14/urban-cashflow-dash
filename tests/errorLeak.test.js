@@ -68,7 +68,7 @@ describe('gc.js runGc', () => {
 
 describe('cron.js runSync', () => {
   it('returns a generic error and logs the real one when the integrations query fails', async () => {
-    mockSupabase({ from: () => ({ select: () => ({ eq: () => ({ eq: () => Promise.resolve({ data: null, error: { message: LEAK } }) }) }) }) });
+    mockSupabase({ from: () => ({ select: () => ({ eq: () => ({ in: () => Promise.resolve({ data: null, error: { message: LEAK } }) }) }) }) });
     const cron = freshRequire('../server/routes/cron.js');
 
     const res = makeRes();

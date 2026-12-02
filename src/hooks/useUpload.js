@@ -26,9 +26,10 @@ export function useUpload({ invoices, addInvoice, getSupplier, refreshPlan, onNo
       const { STATUS } = await import("../constants");
       const { data: { session } } = await supabase.auth.getSession();
 
-      const existingNames = new Set(invoices.map(i => i.source_file).filter(Boolean).map(n => n.toLowerCase()));
-      const [toExtract, fileSkipped] = files.reduce(([ok, skip], f) =>
-        existingNames.has(f.name.toLowerCase()) ? [ok, [...skip, f]] : [[...ok, f], skip], [[], []]);
+      // No filename pre-filter: a different invoice that happens to share a name
+      // with an earlier upload ("invoice.pdf", "חשבונית.pdf") was silently
+      // skipped. Re-uploads are caught by content dedup (findLaterDuplicates).
+      const toExtract = files, fileSkipped = [];
 
       const imageResults = await Promise.allSettled(
         toExtract.map(f => f.type === "application/pdf" ? processPdf(f) : fileToBase64(f).then(img => [img]))

@@ -22,6 +22,7 @@ const makeBuilder = table => {
   const builder = {
     select: () => builder,
     eq:     () => builder,
+    limit:  () => builder,
     insert: payload => { insertPayload = payload; return table === 'sync_events' ? thenable({ error: null }) : builder; },
     single: () => {
       if (table === 'integrations') return Promise.resolve({ data: { cancel_requested: false }, error: null });

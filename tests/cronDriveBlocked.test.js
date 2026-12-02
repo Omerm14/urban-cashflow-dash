@@ -41,7 +41,7 @@ describe('cron.runSync — Drive blocked by an active sync_jobs run', () => {
         from(table) {
           if (table === 'integrations') {
             const c = {
-              select: () => c, eq: () => c,
+              select: () => c, eq: () => c, in: () => c,
               update: (payload) => { integrationsUpdateCalled = true; return { eq: () => Promise.resolve({ data: null, error: null }) }; },
               then: (resolve) => resolve({ data: [integration], error: null }),
             };
@@ -53,11 +53,11 @@ describe('cron.runSync — Drive blocked by an active sync_jobs run', () => {
             return c;
           }
           if (table === 'subscriptions') {
-            const c = { select: () => c, eq: () => c, single: () => Promise.resolve({ data: { plan: 'pro' }, error: null }), upsert: () => Promise.resolve({ data: null, error: null }) };
+            const c = { select: () => c, eq: () => c, in: () => c, single: () => Promise.resolve({ data: { plan: 'pro' }, error: null }), upsert: () => Promise.resolve({ data: null, error: null }) };
             return c;
           }
           if (table === 'invoices') {
-            const c = { select: () => c, eq: () => c, gte: () => Promise.resolve({ data: null, error: null, count: 0 }) };
+            const c = { select: () => c, eq: () => c, in: () => c, gte: () => Promise.resolve({ data: null, error: null, count: 0 }) };
             return c;
           }
           throw new Error(`unexpected table ${table}`);

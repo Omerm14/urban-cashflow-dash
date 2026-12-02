@@ -9,35 +9,44 @@ const { canonInvoiceNo, sameInvoiceNo, supplierKey } = require('../lib/invoiceKe
 
 // ─── Date / due-date helpers (mirror of src/utils/dates.js) ─────────────────
 
+// Detect the YY/MM/DD mis-parse of Israeli DD/MM/YY invoices and swap year ↔ day
+// back: "2014-04-26" (Claude read 14/04/26 as YY/MM/DD) → "2026-04-14".
+// Port of src/utils/dates.js correctSwappedDate. The previous server version
+// required a 4-digit "day" (>= 2000), which a \d{2} capture can never be, so
+// synced invoices kept the wrong year.
 const correctSwappedDate = str => {
   if (!str) return null;
-  const m = str.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const m = String(str).match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!m) return null;
-  const [, y, mo, d] = m;
-  if (parseInt(y) <= 31 && parseInt(d) >= 2000) return `${d}-${mo}-${y}`;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (y >= 2015) return str;
+  if (y >= 2000 && d >= 15 && d <= 31) {
+    const correctedYear = 2000 + d;
+    const correctedDay  = y - 2000;
+    const check = new Date(Date.UTC(correctedYear, mo - 1, correctedDay));
+    if (check.getUTCFullYear() === correctedYear && check.getUTCMonth() === mo - 1 && check.getUTCDate() === correctedDay) {
+      return `${correctedYear}-${String(mo).padStart(2, '0')}-${String(correctedDay).padStart(2, '0')}`;
+    }
+  }
   return str;
 };
+exports.correctSwappedDate = correctSwappedDate;
 
+// All arithmetic in UTC so the result is the same calendar date whatever the
+// server's TZ (Vercel is UTC, but `npm run dev` in Israel produced dates one day
+// early through local-midnight → toISOString()).
+const ymdUTC = d => d.toISOString().split('T')[0];
 const calcDueDate = (invoiceDate, terms) => {
   if (!invoiceDate || !terms) return null;
-  const date = new Date(invoiceDate);
-  if (isNaN(date)) return null;
+  const m0 = String(invoiceDate).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m0) return null;
+  const [y, mo, d] = [Number(m0[1]), Number(m0[2]) - 1, Number(m0[3])];
   if (terms === 'immediate') return invoiceDate;
-  if (terms === 'shotef') {
-    return new Date(date.getFullYear(), date.getMonth() + 1, 0).toISOString().split('T')[0];
-  }
+  if (terms === 'shotef') return ymdUTC(new Date(Date.UTC(y, mo + 1, 0)));
   const m = terms.match(/^shotef_plus\((\d+)\)$/);
-  if (m) {
-    const end = new Date(date.getFullYear(), date.getMonth() + 1, 0);
-    end.setDate(end.getDate() + parseInt(m[1]));
-    return end.toISOString().split('T')[0];
-  }
+  if (m) return ymdUTC(new Date(Date.UTC(y, mo + 1, 0 + parseInt(m[1]))));
   const netM = terms.match(/^net(\d+)$/);
-  if (netM) {
-    const end = new Date(date);
-    end.setDate(end.getDate() + parseInt(netM[1]));
-    return end.toISOString().split('T')[0];
-  }
+  if (netM) return ymdUTC(new Date(Date.UTC(y, mo, d + parseInt(netM[1]))));
   return null;
 };
 
@@ -142,21 +151,47 @@ const md5 = buf => crypto.createHash('md5').update(buf).digest('hex');
 // thousands separator, or OCR garbling — so the caller can flag/skip the
 // candidate instead of silently coercing NaN into a real ₪0 amount.
 const parseAmount = raw => {
+  // Number(null) and Number('') are 0 — a missing amount (e.g. a logo image
+  // OCR'd by mistake) used to become a ₪0 invoice. Missing ≠ zero.
+  if (raw == null || (typeof raw === 'string' && raw.trim() === '')) return null;
   const n = Number(raw);
   return Number.isNaN(n) ? null : Math.abs(n);
 };
 exports.parseAmount = parseAmount;
 
-// Returns an array of saved invoice records (may be empty, may have multiple for multi-page PDFs)
+// Media types Claude accepts. Anything else (HEIC from iPhones, TIFF, ...) is
+// rejected by the API with a non-retryable 400; skip it up front with a clear
+// sync event instead of failing the whole run.
+const SUPPORTED_MEDIA = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/gif', 'image/webp']);
+exports.SUPPORTED_MEDIA = SUPPORTED_MEDIA;
+
+// Returns { saved, skipped } — ALWAYS this shape, including on failure: every
+// caller destructures it, and the old `return []` on OCR failure threw a
+// TypeError in syncGoogleDrive that aborted the whole sync, on every run.
 const processFile = async (buffer, filename, mediaType, userId, suppliers, integrationId, syncSource, syncMeta = {}) => {
   const fileHash = md5(buffer);
+  if (!SUPPORTED_MEDIA.has(String(mediaType || '').toLowerCase())) {
+    console.log(`[sync] unsupported file type skipped: ${filename} (${mediaType})`);
+    logSyncEvent(integrationId, userId, 'unsupported_type', { source_file: filename, file_hash: fileHash, raw_value: String(mediaType) });
+    return { saved: [], skipped: 1 };
+  }
+  // File-level dedup (documented in CLAUDE.md but never implemented): the exact
+  // same bytes already produced an invoice for this user → skip before paying
+  // for OCR. Catches re-uploads / re-shares under a different filename.
+  const { data: sameFile } = await supabase.from('invoices').select('id')
+    .eq('user_id', userId).eq('file_hash', fileHash).limit(1);
+  if (sameFile?.length) {
+    console.log(`[sync] identical file already imported, skipped: ${filename}`);
+    logSyncEvent(integrationId, userId, 'dedup_skipped', { source_file: filename, file_hash: fileHash });
+    return { saved: [], skipped: 1 };
+  }
   let extractedList;
   try {
     extractedList = await extractFromBuffer(buffer, mediaType, userId);
   } catch (err) {
     console.error(`[sync] extract failed for ${filename}:`, err.message);
     logSyncEvent(integrationId, userId, 'ocr_failed', { source_file: filename, file_hash: fileHash, error_message: err.message });
-    return [];
+    return { saved: [], skipped: 0 };
   }
 
   const results = [];
@@ -379,6 +414,41 @@ const getSeenFilenames = async userId => {
 };
 exports.getSeenFilenames = getSeenFilenames;
 
+// Drive pre-filter keyed by Drive file ID, not filename. The filename-only
+// filter (across ALL sources) skipped a different invoice that happened to share
+// a name with something already imported — e.g. two suppliers' "invoice.pdf",
+// or a Gmail attachment and a Drive file. Rows imported before drive_file_id was
+// recorded fall back to filename, limited to Drive rows only.
+const getSeenDriveSources = async userId => {
+  const baseFilename = s => s?.replace(/\s*\(page \d+\)$/i, '').trim().toLowerCase() || '';
+  const ids = new Set(), legacyNames = new Set();
+  const query = () => supabase.from('invoices')
+    .select('source_file,sync_source,sync_source_meta', { count: 'exact' })
+    .eq('user_id', userId).eq('sync_source', 'google_drive').order('id');
+  const add = rows => (rows || []).forEach(r => {
+    const id = r.sync_source_meta?.drive_file_id;
+    if (id) ids.add(id);
+    else { const b = baseFilename(r.source_file); if (b) legacyNames.add(b); }
+  });
+  const first = await query().range(0, SEEN_FILES_PAGE_SIZE - 1);
+  if (first.error) { console.error('[sync] seen-drive fetch failed:', first.error.message); return { ids, legacyNames }; }
+  add(first.data);
+  const total = first.count ?? (first.data || []).length;
+  const remainingPages = Math.max(0, Math.ceil(total / SEEN_FILES_PAGE_SIZE) - 1);
+  const pages = await Promise.all(Array.from({ length: remainingPages }, (_, i) => {
+    const from = (i + 1) * SEEN_FILES_PAGE_SIZE;
+    return query().range(from, from + SEEN_FILES_PAGE_SIZE - 1);
+  }));
+  for (const page of pages) {
+    if (page.error) { console.error('[sync] seen-drive fetch failed:', page.error.message); continue; }
+    add(page.data);
+  }
+  return { ids, legacyNames };
+};
+const isSeenDriveFile = (seen, file) => seen.ids.has(file.id) || seen.legacyNames.has(String(file.name || '').toLowerCase());
+exports.getSeenDriveSources = getSeenDriveSources;
+exports.isSeenDriveFile = isSeenDriveFile;
+
 // ─── Google OAuth2 client ────────────────────────────────────────────────────
 
 const makeOAuth2 = credentials => {
@@ -533,7 +603,7 @@ exports.syncGoogleDrive = async (integration, userId) => {
 
   const conditions = [
     folderCond,
-    "(mimeType='application/pdf' or mimeType contains 'image/')",
+    "(mimeType='application/pdf' or mimeType='image/jpeg' or mimeType='image/png' or mimeType='image/gif' or mimeType='image/webp')",
     cutoffISO ? `modifiedTime > '${cutoffISO}'` : null,
     'trashed = false',
   ].filter(Boolean).join(' and ');
@@ -547,13 +617,13 @@ exports.syncGoogleDrive = async (integration, userId) => {
   console.log(`[sync:drive] ${files.length} file(s) found for user ${userId}`);
 
   const suppliers = await getSuppliers(userId);
-  const seenFiles = await getSeenFilenames(userId);
+  const seenFiles = await getSeenDriveSources(userId);
   let added = 0, skipped = 0, errors = 0;
 
   // Process files in parallel batches to avoid sequential Claude API bottleneck
   const CONCURRENCY = 3;
   const filesToProcess = files.filter(file => {
-    if (seenFiles.has(file.name.toLowerCase())) {
+    if (isSeenDriveFile(seenFiles, file)) {
       console.log(`[sync:drive] skipping already-imported file: ${file.name}`);
       logSyncEvent(integration.id, userId, 'dedup_skipped', { source_file: file.name });
       skipped++;
@@ -590,7 +660,7 @@ exports.syncGoogleDrive = async (integration, userId) => {
     for (const { file, saved, contentSkipped } of batchResults) {
       added += saved.length;
       skipped += contentSkipped;
-      if (saved.length) seenFiles.add(file.name.toLowerCase());
+      if (saved.length) seenFiles.ids.add(file.id);
     }
   }
 
@@ -611,10 +681,29 @@ exports.syncGoogleDrive = async (integration, userId) => {
 
 // ─── Gmail sync ──────────────────────────────────────────────────────────────
 
+
+// Effective media type for a Gmail part: many mailers send PDFs as
+// application/octet-stream — trust a .pdf extension in that case.
+const gmailPartMediaType = p => {
+  const mt = String(p.mimeType || '').toLowerCase();
+  if ((mt === 'application/octet-stream' || mt === '') && /\.pdf$/i.test(p.filename || '')) return 'application/pdf';
+  return mt === 'image/jpg' ? 'image/jpeg' : mt;
+};
+
+// Inline images (signature logos, social icons — Content-Disposition: inline
+// or a Content-ID) are part of the email body, not invoices. OCR'ing them
+// produced ₪0 junk rows that also consumed the plan quota.
+const isInlinePart = p => (p.headers || []).some(h => {
+  const name = String(h.name || '').toLowerCase();
+  return (name === 'content-disposition' && /^\s*inline/i.test(h.value || '')) ||
+         (name === 'content-id' && !/\.pdf$/i.test(p.filename || ''));
+});
+
 const collectGmailAttachmentParts = payload => {
   const result = [];
   const walk = p => {
-    if (p.filename && (p.mimeType === 'application/pdf' || p.mimeType.startsWith('image/'))) result.push(p);
+    const mt = gmailPartMediaType(p);
+    if (p.filename && (mt === 'application/pdf' || mt.startsWith('image/')) && !(mt.startsWith('image/') && isInlinePart(p))) result.push(p);
     (p.parts || []).forEach(walk);
   };
   walk(payload || {});
@@ -636,7 +725,7 @@ const processGmailMessage = async (gmail, msg, userId, suppliers, integration) =
     });
     const buffer = Buffer.from(att.data, 'base64url');
     const { saved: partSaved, skipped: contentSkipped } = await processFile(
-      buffer, part.filename, part.mimeType, userId, suppliers,
+      buffer, part.filename, gmailPartMediaType(part), userId, suppliers,
       integration.id, 'gmail', { message_id: msg.id, thread_id: message.threadId },
     );
     saved.push(...partSaved);
@@ -797,6 +886,21 @@ const greenInvoiceErrorDetail = async res => {
   } catch { return res.status; }
 };
 
+const GI_PAGE_SIZE = 100;
+const GI_MAX_PAGES = 50;
+const GI_BACKDATE_WINDOW_DAYS = 60;
+
+// Already imported? Each Green Invoice expense has a stable id (stored as
+// source_file `green_invoice_<id>`). Without this check, expenses with no
+// number were fuzzy-matched and re-imported as "possible duplicate" on every
+// sync with a rolling lookback.
+const greenInvoiceAlreadyImported = async (userId, docId) => {
+  const { data } = await supabase.from('invoices').select('id')
+    .eq('user_id', userId).eq('source_file', `green_invoice_${docId}`).limit(1);
+  return Boolean(data?.length);
+};
+exports.greenInvoiceAlreadyImported = greenInvoiceAlreadyImported;
+
 exports.syncGreenInvoice = async (integration, userId) => {
   const { apiKey, apiSecret } = integration.credentials || {};
   if (!apiKey || !apiSecret) throw new Error('Green Invoice credentials not set');
@@ -816,20 +920,36 @@ exports.syncGreenInvoice = async (integration, userId) => {
   // wide-open range rather than omit them.
   const lookback  = integration.config?.lookback_days ?? 0;
   const cutoffISO = computeCutoff(integration.last_sync, lookback);
-  const fromDate  = cutoffISO ? cutoffISO.split('T')[0] : null;
-  const docsRes   = await fetch('https://api.greeninvoice.co.il/api/v1/expenses/search', {
-    method:  'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body:    JSON.stringify({
-      ...(fromDate ? { fromDate } : {}),
-      minAmount: 0,
-      maxAmount: Number.MAX_SAFE_INTEGER,
-      page:      1,
-      pageSize:  100,
-    }),
-  });
-  if (!docsRes.ok) throw new Error(`Green Invoice expenses fetch failed: ${await greenInvoiceErrorDetail(docsRes)}`);
-  const { items = [] } = await docsRes.json();
+  // fromDate filters on the expense's DOCUMENT date, not when it was entered, so
+  // an expense a bookkeeper enters today for a 2-week-old document fell before
+  // the last_sync cutoff and was never imported. Look back an extra window;
+  // already-imported expenses are skipped by green_invoice_id below.
+  const fromDate  = cutoffISO
+    ? new Date(new Date(cutoffISO).getTime() - GI_BACKDATE_WINDOW_DAYS * 86_400_000).toISOString().split('T')[0]
+    : null;
+
+  // Paginated: only page 1 (100 items) was ever fetched — a larger backlog
+  // silently lost everything after the first 100.
+  const items = [];
+  for (let page = 1; page <= GI_MAX_PAGES; page++) {
+    const docsRes = await fetch('https://api.greeninvoice.co.il/api/v1/expenses/search', {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body:    JSON.stringify({
+        ...(fromDate ? { fromDate } : {}),
+        minAmount: 0,
+        maxAmount: Number.MAX_SAFE_INTEGER,
+        page,
+        pageSize:  GI_PAGE_SIZE,
+      }),
+    });
+    if (!docsRes.ok) throw new Error(`Green Invoice expenses fetch failed: ${await greenInvoiceErrorDetail(docsRes)}`);
+    const body = await docsRes.json();
+    const pageItems = body.items || [];
+    items.push(...pageItems);
+    const totalPages = Number(body.pages) || null;
+    if (pageItems.length < GI_PAGE_SIZE || (totalPages && page >= totalPages)) break;
+  }
 
   const suppliers = await getSuppliers(userId);
   let added = 0, skipped = 0, errors = 0;
@@ -837,6 +957,10 @@ exports.syncGreenInvoice = async (integration, userId) => {
   for (const doc of items) {
     if (await isCancelRequested(integration.id, userId)) {
       return { added, skipped, filesFound: items.length, errors, cancelled: true };
+    }
+    if (doc.id != null && await greenInvoiceAlreadyImported(userId, doc.id)) {
+      skipped++;
+      continue;
     }
     const supplierName = doc.supplier?.name || '';
     const sup          = matchSupplier(supplierName, suppliers);
@@ -857,6 +981,9 @@ exports.syncGreenInvoice = async (integration, userId) => {
       sync_source:      'green_invoice',
       sync_source_meta: { green_invoice_id: doc.id },
       sync_timestamp:   new Date().toISOString(),
+      // No file is stored for Green Invoice rows; the column defaults to
+      // 'present', which claimed an attachment that doesn't exist.
+      attachment_status: 'missing',
     };
 
     const dbMatches = await findDuplicateCandidates(userId, candidate);
@@ -905,21 +1032,20 @@ exports.discoverGoogleDriveFiles = async (integration, userId) => {
 
   const conditions = [
     folderCond,
-    "(mimeType='application/pdf' or mimeType contains 'image/')",
+    "(mimeType='application/pdf' or mimeType='image/jpeg' or mimeType='image/png' or mimeType='image/gif' or mimeType='image/webp')",
     cutoffISO ? `modifiedTime > '${cutoffISO}'` : null,
     'trashed = false',
   ].filter(Boolean).join(' and ');
 
-  const { data: { files = [] } } = await drive.files.list({
-    q:        conditions,
-    fields:   'files(id,name,mimeType)',
-    pageSize: 50,
-  });
+  // Paginated: the single 50-file list call capped a first sync / resync at 50
+  // files, and last_sync then moved past the rest so they were never imported.
+  const { files, truncated } = await listAllDriveFiles(drive, conditions);
+  if (truncated) logSyncEvent(integration.id, userId, 'listing_truncated', { source_file: `cap:${DRIVE_LIST_MAX_PAGES * DRIVE_LIST_PAGE_SIZE}` });
 
-  const seenFiles = await getSeenFilenames(userId);
+  const seenFiles = await getSeenDriveSources(userId);
 
   const filesToProcess = files.filter(file => {
-    if (seenFiles.has(file.name.toLowerCase())) {
+    if (isSeenDriveFile(seenFiles, file)) {
       logSyncEvent(integration.id, userId, 'dedup_skipped', { source_file: file.name });
       return false;
     }
@@ -1014,3 +1140,5 @@ exports.processWhatsAppMedia = async (integration, userId, mediaId, filename, mi
 
   return results;
 };
+
+exports.collectGmailAttachmentParts = collectGmailAttachmentParts;

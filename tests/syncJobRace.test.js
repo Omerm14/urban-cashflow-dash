@@ -50,7 +50,7 @@ describe('processSyncJob atomic claim (CASH-23)', () => {
             return c;
           }
           if (table === 'integrations') {
-            const c = { select: () => c, eq: () => c, single: () => Promise.resolve({ data: integration, error: null }) };
+            const c = { select: () => c, eq: () => c, in: () => c, single: () => Promise.resolve({ data: integration, error: null }) };
             return c;
           }
           throw new Error(`unexpected table ${table}`);
@@ -86,17 +86,17 @@ describe('processSyncJob atomic claim (CASH-23)', () => {
             return c;
           }
           if (table === 'integrations') {
-            const c = { select: () => c, eq: () => c, single: () => Promise.resolve({ data: integration, error: null }) };
+            const c = { select: () => c, eq: () => c, in: () => c, single: () => Promise.resolve({ data: integration, error: null }) };
             return c;
           }
           // assertInvoiceLimit (CASH-42: re-checked on every batch) — resolve a
           // comfortably-under-limit usage so it doesn't interfere with this test.
           if (table === 'subscriptions') {
-            const c = { select: () => c, eq: () => c, single: () => Promise.resolve({ data: { plan: 'pro' }, error: null }), upsert: () => Promise.resolve({ data: null, error: null }) };
+            const c = { select: () => c, eq: () => c, in: () => c, single: () => Promise.resolve({ data: { plan: 'pro' }, error: null }), upsert: () => Promise.resolve({ data: null, error: null }) };
             return c;
           }
           if (table === 'invoices') {
-            const c = { select: () => c, eq: () => c, gte: () => Promise.resolve({ data: null, error: null, count: 1 }) };
+            const c = { select: () => c, eq: () => c, in: () => c, gte: () => Promise.resolve({ data: null, error: null, count: 1 }) };
             return c;
           }
           throw new Error(`unexpected table ${table}`);
@@ -135,7 +135,7 @@ describe('runSync stale-job atomic claim (CASH-23)', () => {
         from(table) {
           if (table === 'integrations') {
             const c = {
-              select: () => c, eq: () => c,
+              select: () => c, eq: () => c, in: () => c,
               single: () => Promise.resolve({ data: integration, error: null }),
               then: (resolve) => resolve({ data: [], error: null }), // no integrations due for auto-sync
             };
@@ -176,7 +176,7 @@ describe('runSync stale-job atomic claim (CASH-23)', () => {
         from(table) {
           if (table === 'integrations') {
             const c = {
-              select: () => c, eq: () => c,
+              select: () => c, eq: () => c, in: () => c,
               single: () => Promise.resolve({ data: integration, error: null }),
               then: (resolve) => resolve({ data: [], error: null }),
             };
