@@ -494,6 +494,7 @@ const createDriveSyncJob = async (integration, userId) => {
   await supabase.from('sync_jobs')
     .update({ status: 'cancelled' })
     .eq('integration_id', integration.id)
+    .eq('user_id', userId)
     .in('status', ['pending', 'running']);
 
   const { files, filesFound } = await sync.discoverGoogleDriveFiles(integration, userId);
@@ -697,13 +698,16 @@ exports.processSyncJob = async (req, res) => {
   const newErrors = job.errors + batchRes.errors;
   const done      = newCursor >= job.total_files;
 
-  await supabase.from('sync_jobs').update({
+  // Guarded on status='running': if the user cancelled while this batch ran,
+  // the cancel wins — the progress write must not flip the job back to running.
+  const { data: progressed } = await supabase.from('sync_jobs').update({
     cursor: newCursor, added: newAdded, dupes: newDupes, errors: newErrors,
     status: done ? 'done' : 'running',
     updated_at: new Date().toISOString(),
-  }).eq('id', job.id);
+  }).eq('id', job.id).eq('user_id', job.user_id).eq('status', 'running').select('id');
+  const wasCancelled = Array.isArray(progressed) && progressed.length === 0;
 
-  if (done) {
+  if (done && !wasCancelled) {
     await supabase.from('integrations').update({
       last_sync:     nextLastSync(job.created_at || new Date()) || new Date().toISOString(),
       sync_count:    (integration.sync_count || 0) + newAdded,
@@ -713,5 +717,5 @@ exports.processSyncJob = async (req, res) => {
     }).eq('id', integration.id);
   }
 
-  res.json({ done, cursor: newCursor, totalFiles: job.total_files, added: newAdded, dupes: newDupes, errors: newErrors, filesAdded: batchRes.results });
+  res.json({ done: done || wasCancelled, cancelled: wasCancelled || undefined, cursor: newCursor, totalFiles: job.total_files, added: newAdded, dupes: newDupes, errors: newErrors, filesAdded: batchRes.results });
 };

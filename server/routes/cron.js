@@ -169,13 +169,16 @@ exports.runSync = async (req, res) => {
       const newErrors = claimed.errors + batchErrors;
       const done      = newCursor >= claimed.total_files;
 
-      await supabase.from('sync_jobs').update({
+      // Guarded on status='running' (we claimed it as running): a user cancel
+      // that landed mid-batch must not be overwritten.
+      const { data: progressed } = await supabase.from('sync_jobs').update({
         cursor: newCursor, added: newAdded, errors: newErrors,
         status: done ? 'done' : 'pending',  // pending so next cron tick picks up remainder
         updated_at: new Date().toISOString(),
-      }).eq('id', claimed.id);
+      }).eq('id', claimed.id).eq('user_id', claimed.user_id).eq('status', 'running').select('id');
+      const wasCancelled = Array.isArray(progressed) && progressed.length === 0;
 
-      if (done) {
+      if (done && !wasCancelled) {
         await supabase.from('integrations').update({
           // The job's file list was taken when it was created; anything added
           // since must still be picked up, so the cursor is the job's start.
