@@ -8,6 +8,8 @@ const { jsonrepair } = require('jsonrepair');
 
 const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 const MODEL  = 'claude-sonnet-4-6';
+// Kept modest: output speed bounds the call time, and Vercel functions stop at 60s.
+const MAX_TOKENS_RETRY = 8192;
 
 // ─── Prompt fragments ────────────────────────────────────────────────────────
 
@@ -146,6 +148,10 @@ const logUsage = (userId, msg) => {
   }).then(({ error }) => { if (error) console.error('usage log:', error.message); });
 };
 
+const assertComplete = msg => {
+  if (msg.stop_reason === 'max_tokens') throw new Error('Extraction truncated (max_tokens)');
+};
+
 const collectText = msg => msg.content.map(b => b.text || '').join('').trim();
 
 // ─── Public extraction API ───────────────────────────────────────────────────
@@ -165,8 +171,17 @@ const extractFromBuffer = async (buffer, mediaType, userId) => {
         { type: 'text', text: EXTRACT_PROMPT },
       ];
 
-  const msg = await callClaude({ messages: [{ role: 'user', content }], maxTokens: isPdf ? 4096 : 1000 });
+  let msg = await callClaude({ messages: [{ role: 'user', content }], maxTokens: isPdf ? 4096 : 1000 });
   logUsage(userId, msg);
+  // A response cut off at max_tokens is a truncated JSON array: jsonrepair
+  // would "fix" it by dropping the last pages, and the file would then be
+  // marked processed with those invoices lost. Retry once with room to spare,
+  // and fail (so nothing is saved and the file is retried) if still cut off.
+  if (msg.stop_reason === 'max_tokens') {
+    msg = await callClaude({ messages: [{ role: 'user', content }], maxTokens: MAX_TOKENS_RETRY });
+    logUsage(userId, msg);
+    if (msg.stop_reason === 'max_tokens') throw new Error('Extraction truncated (max_tokens) — document too long to extract in one call');
+  }
 
   const parsed = extractJson(collectText(msg), true); // always wantArray
   return Array.isArray(parsed) ? parsed : [parsed];
@@ -182,6 +197,7 @@ const extractFromImageB64 = async (b64, mediaType, userId) => {
     maxTokens: 1000,
   });
   logUsage(userId, msg);
+  assertComplete(msg);
   return extractJson(collectText(msg), false);
 };
 
