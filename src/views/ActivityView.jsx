@@ -49,16 +49,26 @@ export default function ActivityView({ entitlements, onUpgrade }) {
     dedup_skipped:   { label: t("act_dupe"),    cls: "pill-neutral", Icon: Copy },
     ocr_failed:      { label: t("act_failed"),  cls: "pill-overdue", Icon: AlertTriangle },
     download_failed: { label: t("act_dl_failed"), cls: "pill-overdue", Icon: Download },
+    // Read but not imported — each with a reason the user can act on.
+    unsupported_type:   { label: t("act_not_imported"), cls: "pill-overdue", Icon: AlertTriangle, reason: t("act_reason_unsupported") },
+    amount_unparseable: { label: t("act_not_imported"), cls: "pill-overdue", Icon: AlertTriangle, reason: t("act_reason_amount") },
+    no_invoice_found:   { label: t("act_not_imported"), cls: "pill-overdue", Icon: AlertTriangle, reason: t("act_reason_no_invoice") },
+    attachment_failed:  { label: t("act_saved_no_file"), cls: "pill-neutral", Icon: FileText },
+    possible_duplicate_imported: { label: t("act_saved_check_dup"), cls: "pill-neutral", Icon: Copy },
   };
+  const isFailure = e => ["ocr_failed", "download_failed", "unsupported_type", "amount_unparseable", "no_invoice_found"].includes(e.event_type);
   const FILTERS = [
     { key: "all", label: t("act_all") },
     { key: "saved", label: t("act_saved") },
     { key: "dedup_skipped", label: t("act_dupe") },
     { key: "failed", label: t("act_failed") },
   ];
-  const visible = (events || []).filter(e =>
+  // Internal bookkeeping events (retry markers, listing caps) are not shown;
+  // an unknown type is never shown as "Saved".
+  const shown = (events || []).filter(e => OUTCOMES[e.event_type]);
+  const visible = shown.filter(e =>
     filter === "all" ? true :
-    filter === "failed" ? (e.event_type === "ocr_failed" || e.event_type === "download_failed") :
+    filter === "failed" ? isFailure(e) :
     e.event_type === filter
   );
 
@@ -101,7 +111,7 @@ export default function ActivityView({ entitlements, onUpgrade }) {
           </button>
         ))}
         <span className="num" style={{ marginInlineStart: "auto", fontSize: 11, color: T.t3, alignSelf: "center" }}>
-          {visible.length}{filter !== "all" ? ` / ${events.length}` : ""} {t("act_events")}
+          {visible.length}{filter !== "all" ? ` / ${shown.length}` : ""} {t("act_events")}
         </span>
       </div>
 
@@ -109,7 +119,7 @@ export default function ActivityView({ entitlements, onUpgrade }) {
         <div style={{ textAlign: "center", padding: "60px 20px", color: T.t3 }}>
           <History size={28} strokeWidth={1} style={{ margin: "0 auto 10px", display: "block" }} aria-hidden="true" />
           <div style={{ fontFamily: SANS, fontSize: 13, maxWidth: 340, margin: "0 auto", lineHeight: 1.6 }}>
-            {events.length === 0 ? t("act_empty") : t("act_empty_filter")}
+            {shown.length === 0 ? t("act_empty") : t("act_empty_filter")}
           </div>
         </div>
       )}
@@ -117,7 +127,7 @@ export default function ActivityView({ entitlements, onUpgrade }) {
       {visible.length > 0 && (
         <div className="card" style={{ overflow: "hidden" }}>
           {visible.map((ev, i) => {
-            const outcome = OUTCOMES[ev.event_type] || OUTCOMES.saved;
+            const outcome = OUTCOMES[ev.event_type];
             const source = SOURCE_NAMES[integrations[ev.integration_id]] || t("act_sync");
             const when = ev.created_at
               ? new Date(ev.created_at).toLocaleString(locale, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
@@ -125,7 +135,7 @@ export default function ActivityView({ entitlements, onUpgrade }) {
             return (
               <div key={ev.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "11px 14px", borderTop: i > 0 ? `1px solid ${T.bdr}` : "none" }}>
                 <span aria-hidden="true" style={{ width: 32, height: 32, borderRadius: 8, background: T.surf2, border: `1px solid ${T.bdr}`, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-                  <outcome.Icon size={14} color={ev.event_type === "saved" ? T.green : ev.event_type === "dedup_skipped" ? T.t3 : T.red} strokeWidth={1.75} />
+                  <outcome.Icon size={14} color={ev.event_type === "saved" ? T.green : isFailure(ev) ? T.red : T.t3} strokeWidth={1.75} />
                 </span>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontFamily: SANS, fontSize: 13, fontWeight: 600, color: T.t1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -133,6 +143,7 @@ export default function ActivityView({ entitlements, onUpgrade }) {
                   </div>
                   <div style={{ fontFamily: SANS, fontSize: 11.5, color: T.t3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {source}
+                    {outcome.reason && <> · <span style={{ color: T.red }}>{outcome.reason}</span></>}
                     {ev.error_message && <> · <span style={{ color: T.red }}>{ev.error_message}</span></>}
                   </div>
                 </div>

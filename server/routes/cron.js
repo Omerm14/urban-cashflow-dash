@@ -1,5 +1,5 @@
 const supabase = require('../lib/supabase');
-const { nextLastSync, isAuthError, errorRetryDue } = require('../lib/syncCursor');
+const { nextLastSync, jobCursorResult, isAuthError, errorRetryDue } = require('../lib/syncCursor');
 const sync     = require('../services/syncProcessor');
 const { assertInvoiceLimit } = require('../lib/plans');
 const BATCH_SIZE = 5;  // larger batch for cron (no timeout pressure)
@@ -183,7 +183,7 @@ exports.runSync = async (req, res) => {
           // The job's file list was taken when it was created; anything added
           // since must still be picked up, so the cursor is the job's start.
           // Failed (still-retryable) files hold the cursor, same as a direct run.
-          ...(nextLastSync(claimed.created_at || new Date(), { errors: newErrors }) ? { last_sync: nextLastSync(claimed.created_at || new Date(), { errors: newErrors }) } : {}),
+          ...(nextLastSync(claimed.created_at || new Date(), jobCursorResult(claimed, newErrors)) ? { last_sync: nextLastSync(claimed.created_at || new Date(), jobCursorResult(claimed, newErrors)) } : {}),
           sync_count: (integration.sync_count || 0) + newAdded,
           status: 'connected', error_message: null, error_count: 0,
         }).eq('id', integration.id);

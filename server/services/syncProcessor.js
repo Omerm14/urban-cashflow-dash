@@ -6,6 +6,8 @@ const { extractFromBuffer } = require('../lib/extraction');
 const { mergeTokenUpdate } = require('../lib/mergeTokenUpdate');
 const { isDriveId } = require('../lib/validate');
 const { supplierKey, sameInvoiceByNumber } = require('../lib/invoiceKey');
+const { insertSyncJob } = require('../lib/syncJobInsert');
+const { advanceBackfill, gmailBeforeTerm, driveBeforeCond, jobMetaFor } = require('../lib/listingBackfill');
 
 // ─── Date / due-date helpers (mirror of src/utils/dates.js) ─────────────────
 
@@ -120,8 +122,18 @@ const parseAmount = raw => {
   // Number(null) and Number('') are 0 — a missing amount (e.g. a logo image
   // OCR'd by mistake) used to become a ₪0 invoice. Missing ≠ zero.
   if (raw == null || (typeof raw === 'string' && raw.trim() === '')) return null;
-  const n = Number(raw);
-  return Number.isNaN(n) ? null : Math.abs(n);
+  if (typeof raw === 'number') return Number.isFinite(raw) ? Math.abs(raw) : null;
+  // Plain formatting around a number ("₪1,234.50", "1,234", "3500 ש\"ח",
+  // "ILS 99.90") used to drop the invoice for good: the file was never marked
+  // failed, so the cursor moved past it. Strip only a currency marker,
+  // spaces and thousands separators; anything else stays unparseable.
+  let s = String(raw).normalize('NFKC').trim()
+    .replace(/^(₪|ILS|NIS|ש["״]?ח)\s*/i, '').replace(/\s*(₪|ILS|NIS|ש["״]?ח)$/i, '')
+    .replace(/[\s\u00A0\u200E\u200F]/g, '');
+  if (/^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(s)) s = s.replace(/,/g, '');
+  if (!/^-?\d+(\.\d+)?$/.test(s)) return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? Math.abs(n) : null;
 };
 exports.parseAmount = parseAmount;
 
@@ -186,6 +198,12 @@ const processFile = async (buffer, filename, mediaType, userId, suppliers, integ
     console.error(`[sync] extract failed for ${filename}:`, err.message);
     logSyncEvent(integrationId, userId, 'ocr_failed', { source_file: filename, file_hash: fileHash, error_message: err.message });
     return { saved: [], skipped: 0, failed: retryable ? 1 : 0 };
+  }
+  if (!extractedList?.length) {
+    // Nothing that looks like an invoice (no amount / not an invoice). Logged so
+    // the user can see the file was read and why nothing was imported.
+    logSyncEvent(integrationId, userId, 'no_invoice_found', { source_file: filename, file_hash: fileHash });
+    return { saved: [], skipped: 1 };
   }
   let pageFailed = false;
 
@@ -546,7 +564,8 @@ const listAllDriveFiles = async (drive, conditions) => {
   for (let page = 0; page < DRIVE_LIST_MAX_PAGES; page++) {
     const { data } = await drive.files.list({
       q:        conditions,
-      fields:   'nextPageToken, files(id,name,mimeType)',
+      fields:   'nextPageToken, files(id,name,mimeType,modifiedTime)',
+      orderBy:  'modifiedTime desc',   // newest first, so a capped listing can continue older (listingBackfill)
       pageSize: DRIVE_LIST_PAGE_SIZE,
       pageToken,
     });
@@ -554,8 +573,63 @@ const listAllDriveFiles = async (drive, conditions) => {
     pageToken = data.nextPageToken;
     if (!pageToken) break;
   }
-  return { files, truncated: Boolean(pageToken) };
+  const oldestMs = files.length ? Date.parse(files[files.length - 1].modifiedTime) : NaN;
+  return { files, truncated: Boolean(pageToken), oldestMs };
 };
+
+// internalDate (ms) of the oldest message listed — where the next run of a
+// capped listing continues from. NaN when it can't be read.
+const gmailOldestMs = async (gmail, messages) => {
+  const last = messages[messages.length - 1];
+  if (!last) return NaN;
+  try {
+    const { data } = await gmail.users.messages.get({ userId: 'me', id: last.id, format: 'minimal', fields: 'internalDate' });
+    return Number(data?.internalDate);
+  } catch (err) {
+    console.error('[sync:gmail] oldest message date lookup failed:', err.message);
+    return NaN;
+  }
+};
+
+// Stores the backlog marker (listingBackfill) on the integration's config.
+// Re-reads config first so a concurrent settings change isn't overwritten.
+const saveListingBackfill = async (integration, userId, next) => {
+  if (JSON.stringify(integration.config?.listing_backfill ?? null) === JSON.stringify(next ?? null)) return;
+  const { data } = await supabase.from('integrations').select('config')
+    .eq('id', integration.id).eq('user_id', userId).maybeSingle();
+  const { error } = await supabase.from('integrations')
+    .update({ config: { ...(data?.config || integration.config || {}), listing_backfill: next ?? null } })
+    .eq('id', integration.id).eq('user_id', userId);
+  if (error) console.error('[sync] failed to save listing backfill marker:', error.message);
+};
+
+// Drive listing conditions. A folder-scoped integration lists the whole
+// folder (not only files modified since last_sync): a file dropped or moved
+// into the folder keeps its old modifiedTime — e.g. a scan from last month,
+// or files copied in by Drive for desktop — and the modifiedTime cutoff hid it
+// forever. Already-imported files are skipped by Drive file id, without
+// download. A user-chosen lookback window still applies.
+const driveListConditions = async (drive, integration) => {
+  const folderId = integration.config?.folder_id;
+  if (folderId && !isDriveId(folderId)) throw new Error('Invalid folder_id in integration config');
+  const lookback  = integration.config?.lookback_days ?? 0;
+  const cutoffISO = folderId && lookback === 0 ? null : computeCutoff(integration.last_sync, lookback);
+  let folderCond = null;
+  if (folderId) {
+    const allFolderIds = await collectFolderTree(drive, folderId);
+    console.log(`[sync:drive] searching ${allFolderIds.length} folder(s) recursively`);
+    folderCond = `(${allFolderIds.map(id => `'${id}' in parents`).join(' or ')})`;
+  }
+  const conditions = [
+    folderCond,
+    "(mimeType='application/pdf' or mimeType='image/jpeg' or mimeType='image/png' or mimeType='image/gif' or mimeType='image/webp')",
+    cutoffISO ? `modifiedTime > '${cutoffISO}'` : null,
+    driveBeforeCond(integration.config?.listing_backfill),
+    'trashed = false',
+  ].filter(Boolean).join(' and ');
+  return { conditions, folderId, cutoffISO };
+};
+exports.driveListConditions = driveListConditions;
 
 const listAllGmailMessages = async (gmail, q) => {
   const messages = [];
@@ -574,18 +648,51 @@ const listAllGmailMessages = async (gmail, q) => {
 // Splits Gmail messages into ones still needing download/OCR vs. ones already
 // represented by an invoice from a prior sync (matched by Gmail message id,
 // stored in invoices.sync_source_meta.message_id — see processFile's syncMeta).
-const partitionSeenGmailMessages = (messages, importedRows) => {
+// A message with an invoice already imported used to count as fully seen —
+// if a second attachment of that message failed (OCR/save error), it was never
+// retried. `incompleteIds` (getIncompleteGmailMessages) are processed again;
+// attachments already imported are skipped by file hash, without OCR.
+const partitionSeenGmailMessages = (messages, importedRows, incompleteIds = new Set()) => {
   const seenMessageIds = new Set(
     (importedRows || []).map(r => r.sync_source_meta?.message_id).filter(Boolean)
   );
   const toProcess   = [];
   const skippedIds  = [];
   for (const msg of messages) {
-    if (seenMessageIds.has(msg.id)) skippedIds.push(msg.id);
-    else toProcess.push(msg);
+    if (seenMessageIds.has(msg.id) && !incompleteIds.has(msg.id)) skippedIds.push(msg.id);
+    else toProcess.push(incompleteIds.has(msg.id) ? { ...msg, retry: true } : msg);
   }
   return { toProcess, skippedIds };
 };
+
+// Gmail message ids whose last processing left an attachment failed
+// (message_incomplete) and that have attempts left. A later clean pass logs
+// message_complete, which ends the retry.
+const getIncompleteGmailMessages = async userId => {
+  const state = new Map(); // id → { failures, last }
+  for (let from = 0; ; from += SEEN_FILES_PAGE_SIZE) {
+    const { data, error } = await supabase.from('sync_events')
+      .select('event_type, source_file')
+      .eq('user_id', userId)
+      .in('event_type', ['message_incomplete', 'message_complete'])
+      .order('created_at').order('id')
+      .range(from, from + SEEN_FILES_PAGE_SIZE - 1);
+    if (error) { console.error('[sync] incomplete-gmail fetch failed:', error.message); break; }
+    for (const e of data || []) {
+      const id = String(e.source_file || '').replace(/^msg:/, '');
+      if (!id) continue;
+      const st = state.get(id) || { failures: 0, last: null };
+      if (e.event_type === 'message_incomplete') st.failures++;
+      st.last = e.event_type;
+      state.set(id, st);
+    }
+    if (!data || data.length < SEEN_FILES_PAGE_SIZE) break;
+  }
+  const ids = new Set();
+  for (const [id, st] of state) if (st.last === 'message_incomplete' && st.failures < MAX_ITEM_ATTEMPTS) ids.add(id);
+  return ids;
+};
+exports.getIncompleteGmailMessages = getIncompleteGmailMessages;
 exports.partitionSeenGmailMessages = partitionSeenGmailMessages;
 
 // ─── Google Drive sync ───────────────────────────────────────────────────────
@@ -607,28 +714,12 @@ exports.syncGoogleDrive = async (integration, userId) => {
   const auth  = makeOAuth2({ ...integration.credentials, _userId: userId, _type: 'google_drive' });
   const drive = google.drive({ version: 'v3', auth });
 
-  const folderId   = integration.config?.folder_id;
-  if (folderId && !isDriveId(folderId)) throw new Error('Invalid folder_id in integration config');
-  const lookback   = integration.config?.lookback_days ?? 0;
-  const cutoffISO  = computeCutoff(integration.last_sync, lookback);
+  const runStartedAt = new Date();
+  const prevBackfill = integration.config?.listing_backfill || null;
+  const { conditions, folderId, cutoffISO } = await driveListConditions(drive, integration);
+  console.log(`[sync:drive] cutoff=${cutoffISO || 'none'} backfill=${prevBackfill ? 'yes' : 'no'} user=${userId}`);
 
-  console.log(`[sync:drive] cutoff=${cutoffISO || 'none'} lookback=${lookback} user=${userId}`);
-
-  let folderCond = null;
-  if (folderId) {
-    const allFolderIds = await collectFolderTree(drive, folderId);
-    console.log(`[sync:drive] searching ${allFolderIds.length} folder(s) recursively`);
-    folderCond = `(${allFolderIds.map(id => `'${id}' in parents`).join(' or ')})`;
-  }
-
-  const conditions = [
-    folderCond,
-    "(mimeType='application/pdf' or mimeType='image/jpeg' or mimeType='image/png' or mimeType='image/gif' or mimeType='image/webp')",
-    cutoffISO ? `modifiedTime > '${cutoffISO}'` : null,
-    'trashed = false',
-  ].filter(Boolean).join(' and ');
-
-  const { files, truncated } = await listAllDriveFiles(drive, conditions);
+  const { files, truncated, oldestMs } = await listAllDriveFiles(drive, conditions);
   if (truncated) {
     console.error(`[sync:drive] listing truncated at ${DRIVE_LIST_MAX_PAGES * DRIVE_LIST_PAGE_SIZE} files for user ${userId} — more files remain unlisted this run`);
     logSyncEvent(integration.id, userId, 'listing_truncated', { source_file: `cap:${DRIVE_LIST_MAX_PAGES * DRIVE_LIST_PAGE_SIZE}` });
@@ -685,19 +776,25 @@ exports.syncGoogleDrive = async (integration, userId) => {
     }
   }
 
+  const backfill = advanceBackfill({ prev: prevBackfill, truncated, oldestMs, runStartedAt, errors });
+  if (backfill.stuck) console.error(`[sync:drive] listing backlog did not advance for user ${userId}; walk abandoned`);
+
   if (leftover.length) {
-    const { error: jobErr } = await supabase.from('sync_jobs').insert({
+    const meta = jobMetaFor({ truncated, prev: prevBackfill, cursorAt: backfill.cursorAt });
+    const { error: jobErr } = await insertSyncJob({
       integration_id: integration.id,
       user_id:        userId,
       status:         'pending',
       file_list:      leftover,
       total_files:    leftover.length,
+      ...(meta ? { meta } : {}),
     });
     if (jobErr) console.error('[sync:drive] failed to hand off leftover files to sync_jobs:', jobErr.message);
     else console.log(`[sync:drive] ${leftover.length} file(s) handed off to sync_jobs for continuation`);
   }
+  await saveListingBackfill(integration, userId, backfill.next);
 
-  return { added, skipped, filesFound: files.length, errors, truncated: truncated || undefined };
+  return { added, skipped, filesFound: files.length, errors, truncated: truncated || undefined, cursorAt: backfill.cursorAt || undefined };
 };
 
 // ─── Gmail sync ──────────────────────────────────────────────────────────────
@@ -707,8 +804,14 @@ exports.syncGoogleDrive = async (integration, userId) => {
 // application/octet-stream — trust a .pdf extension in that case.
 const gmailPartMediaType = p => {
   const mt = String(p.mimeType || '').toLowerCase();
-  if ((mt === 'application/octet-stream' || mt === '') && /\.pdf$/i.test(p.filename || '')) return 'application/pdf';
-  return mt === 'image/jpg' ? 'image/jpeg' : mt;
+  // Generic types: trust the extension (PDFs, and photos sent as octet-stream).
+  if (['application/octet-stream', '', 'application/x-pdf', 'application/acrobat', 'binary/octet-stream'].includes(mt)) {
+    const ext = (String(p.filename || '').match(/\.([a-z0-9]+)$/i)?.[1] || '').toLowerCase();
+    const byExt = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', heic: 'image/heic' }[ext];
+    if (byExt) return byExt;
+  }
+  if (mt === 'application/x-pdf') return 'application/pdf';
+  return mt === 'image/jpg' || mt === 'image/pjpeg' ? 'image/jpeg' : mt;
 };
 
 // Inline images (signature logos, social icons — Content-Disposition: inline
@@ -753,6 +856,8 @@ const processGmailMessage = async (gmail, msg, userId, suppliers, integration) =
     skipped += contentSkipped;
     failed += partFailed;
   }
+  if (failed > 0) logSyncEvent(integration.id, userId, 'message_incomplete', { source_file: `msg:${msg.id}` });
+  else if (msg.retry) logSyncEvent(integration.id, userId, 'message_complete', { source_file: `msg:${msg.id}` });
   return { saved, skipped, failed };
 };
 
@@ -784,8 +889,11 @@ exports.syncGmail = async (integration, userId) => {
   const fromFilter = integration.config?.filters?.from    || '';
   const subjFilter = integration.config?.filters?.subject || '';
 
+  const runStartedAt = new Date();
+  const prevBackfill = integration.config?.listing_backfill || null;
   const parts = ['has:attachment'];
   if (lastSync)              parts.push(`after:${lastSync}`);
+  if (gmailBeforeTerm(prevBackfill)) parts.push(gmailBeforeTerm(prevBackfill));
   if (fromFilter)            parts.push(`from:${fromFilter}`);
   if (subjFilter)            parts.push(`subject:${subjFilter}`);
   if (labelNames.length === 1) {
@@ -809,8 +917,8 @@ exports.syncGmail = async (integration, userId) => {
   // Pre-filter: skip messages already represented by an invoice from a prior sync
   // (e.g. a "resync" that clears last_sync) — mirrors syncGoogleDrive's seenFiles
   // filter so re-running a sync with no new mail doesn't re-pay for OCR.
-  const importedRows = await getImportedGmailRows(userId);
-  const { toProcess, skippedIds } = partitionSeenGmailMessages(messages, importedRows);
+  const [importedRows, incompleteIds] = await Promise.all([getImportedGmailRows(userId), getIncompleteGmailMessages(userId)]);
+  const { toProcess, skippedIds } = partitionSeenGmailMessages(messages, importedRows, incompleteIds);
   skippedIds.forEach(id => {
     console.log(`[sync:gmail] skipping already-imported message: ${id}`);
     logSyncEvent(integration.id, userId, 'dedup_skipped', { source_file: `msg:${id}` });
@@ -847,20 +955,28 @@ exports.syncGmail = async (integration, userId) => {
     }
   }
 
+  const oldestMs = truncated ? await gmailOldestMs(gmail, messages) : NaN;
+  const backfill = advanceBackfill({ prev: prevBackfill, truncated, oldestMs, runStartedAt, errors });
+  if (backfill.stuck) console.error(`[sync:gmail] listing backlog did not advance for user ${userId}; walk abandoned`);
+
   if (leftover.length) {
-    const { error: jobErr } = await supabase.from('sync_jobs').insert({
+    const meta = jobMetaFor({ truncated, prev: prevBackfill, cursorAt: backfill.cursorAt });
+    const { error: jobErr } = await insertSyncJob({
       integration_id: integration.id,
       user_id:        userId,
       type:           'gmail',
       status:         'pending',
-      file_list:      leftover.map(m => ({ id: m.id })),
+      file_list:      leftover.map(m => (m.retry ? { id: m.id, retry: true } : { id: m.id })),
       total_files:    leftover.length,
+      ...(meta ? { meta } : {}),
     });
     if (jobErr) console.error('[sync:gmail] failed to hand off leftover messages to sync_jobs:', jobErr.message);
     else console.log(`[sync:gmail] ${leftover.length} message(s) handed off to sync_jobs for continuation`);
   }
 
-  return { added, skipped, filesFound: messages.length, errors, truncated: truncated || undefined };
+  await saveListingBackfill(integration, userId, backfill.next);
+
+  return { added, skipped, filesFound: messages.length, errors, truncated: truncated || undefined, cursorAt: backfill.cursorAt || undefined };
 };
 
 // Resumes a chunked Gmail sync_jobs row — mirrors processGoogleDriveFileBatch's
@@ -1062,28 +1178,17 @@ exports.discoverGoogleDriveFiles = async (integration, userId) => {
   const auth  = makeOAuth2({ ...integration.credentials, _userId: userId, _type: 'google_drive' });
   const drive = google.drive({ version: 'v3', auth });
 
-  const folderId  = integration.config?.folder_id;
-  if (folderId && !isDriveId(folderId)) throw new Error('Invalid folder_id in integration config');
-  const lookback  = integration.config?.lookback_days ?? 0;
-  const cutoffISO = computeCutoff(integration.last_sync, lookback);
-
-  let folderCond = null;
-  if (folderId) {
-    const allFolderIds = await collectFolderTree(drive, folderId);
-    folderCond = `(${allFolderIds.map(id => `'${id}' in parents`).join(' or ')})`;
-  }
-
-  const conditions = [
-    folderCond,
-    "(mimeType='application/pdf' or mimeType='image/jpeg' or mimeType='image/png' or mimeType='image/gif' or mimeType='image/webp')",
-    cutoffISO ? `modifiedTime > '${cutoffISO}'` : null,
-    'trashed = false',
-  ].filter(Boolean).join(' and ');
+  const runStartedAt = new Date();
+  const prevBackfill = integration.config?.listing_backfill || null;
+  const { conditions } = await driveListConditions(drive, integration);
 
   // Paginated: the single 50-file list call capped a first sync / resync at 50
   // files, and last_sync then moved past the rest so they were never imported.
-  const { files, truncated } = await listAllDriveFiles(drive, conditions);
+  const { files, truncated, oldestMs } = await listAllDriveFiles(drive, conditions);
   if (truncated) logSyncEvent(integration.id, userId, 'listing_truncated', { source_file: `cap:${DRIVE_LIST_MAX_PAGES * DRIVE_LIST_PAGE_SIZE}` });
+  // Downloads happen later in the job; its failures hold last_sync there.
+  const backfill = advanceBackfill({ prev: prevBackfill, truncated, oldestMs, runStartedAt });
+  await saveListingBackfill(integration, userId, backfill.next);
 
   const seenFiles = await getSeenDriveSources(userId);
 
@@ -1095,7 +1200,7 @@ exports.discoverGoogleDriveFiles = async (integration, userId) => {
     return true;
   });
 
-  return { files: filesToProcess, filesFound: files.length };
+  return { files: filesToProcess, filesFound: files.length, jobMeta: jobMetaFor({ truncated, prev: prevBackfill, cursorAt: backfill.cursorAt }) };
 };
 
 // Step 2: download + extract a batch of already-discovered files

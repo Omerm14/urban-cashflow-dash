@@ -311,7 +311,12 @@ function EventTimeline({ integrationId, refreshTrigger }) {
     dedup_skipped:   { ch: "⊘", color: T.t2 },
     ocr_failed:      { ch: "✕", color: T.red },
     download_failed: { ch: "↯", color: T.amber },
+    unsupported_type:   { ch: "✕", color: T.red, reason: t("act_reason_unsupported") },
+    amount_unparseable: { ch: "✕", color: T.red, reason: t("act_reason_amount") },
+    no_invoice_found:   { ch: "✕", color: T.red, reason: t("act_reason_no_invoice") },
   }[type] || { ch: "·", color: T.t3 });
+  // Retry markers and listing caps are bookkeeping, not files.
+  const HIDDEN = new Set(["message_incomplete", "message_complete", "listing_truncated"]);
 
   if (!events) return <div style={{ color: T.t3, fontFamily: SANS, fontSize: 12 }}>{t("loading")}</div>;
   if (!events.length) return <div style={{ color: T.t3, fontFamily: SANS, fontSize: 12 }}>{t("int_no_events")}</div>;
@@ -324,14 +329,15 @@ function EventTimeline({ integrationId, refreshTrigger }) {
         </div>
       )}
       <div style={{ display: "flex", flexDirection: "column", gap: 5, maxHeight: 200, overflowY: "auto" }}>
-        {events.map(ev => {
-          const { ch, color } = iconFor(ev.event_type);
+        {events.filter(ev => !HIDDEN.has(ev.event_type)).map(ev => {
+          const { ch, color, reason } = iconFor(ev.event_type);
           const ts = new Date(ev.created_at).toLocaleString(locale, { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
           return (
             <div key={ev.id} style={{ display: "flex", gap: 10, alignItems: "flex-start", fontFamily: SANS, fontSize: 12 }}>
               <span aria-hidden="true" style={{ color, fontWeight: 700, flexShrink: 0, fontSize: 11 }}>{ch}</span>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <span style={{ color: T.t2 }}>{ev.source_file || ev.event_type}</span>
+                {reason && <div style={{ color: T.red, fontSize: 11 }}>{reason}</div>}
                 {ev.error_message && <div style={{ color: T.red, fontSize: 11 }}>{ev.error_message}</div>}
               </div>
               <span className="num" style={{ color: T.t3, flexShrink: 0, fontSize: 11 }}>{ts}</span>

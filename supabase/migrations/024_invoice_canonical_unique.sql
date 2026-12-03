@@ -23,7 +23,7 @@
 -- supplierKey). Checked against the JS on real Postgres 16 (PGlite) with the
 -- invoiceKey test vectors + RTL/fullwidth/ß/NBSP cases;
 -- tests/invoiceCanonSql.test.js guards the shape of this file.
--- Additive: two functions + one index, no row changes.
+-- No row changes: two functions + one index added, one index replaced.
 
 CREATE OR REPLACE FUNCTION canon_invoice_no(raw text) RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
@@ -56,7 +56,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS invoices_canonical_unique
   ON invoices (user_id, invoice_type, invoice_supplier_key(supplier), canon_invoice_no(invoice_no), amount)
   WHERE duplicate_of IS NULL AND canon_invoice_no(invoice_no) <> '';
 
+-- Replaces invoices_dedup_key (migration 005): it ignored the supplier, so two
+-- suppliers' invoices with the same number, date and amount collided and the
+-- second was silently skipped as a "duplicate" on every sync — never imported.
+-- The index above covers the same duplicates, per supplier.
+DROP INDEX IF EXISTS invoices_dedup_key;
+
 -- Reverse:
+-- CREATE UNIQUE INDEX IF NOT EXISTS invoices_dedup_key ON invoices (user_id, invoice_no, invoice_date, amount)
+--   WHERE invoice_no IS NOT NULL AND invoice_no != '';
 -- DROP INDEX IF EXISTS invoices_canonical_unique;
 -- DROP FUNCTION IF EXISTS invoice_supplier_key(text);
 -- DROP FUNCTION IF EXISTS canon_invoice_no(text);

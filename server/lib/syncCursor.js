@@ -13,10 +13,13 @@ const LAST_SYNC_OVERLAP_MS = 5 * 60 * 1000;
 // retry them next run).
 const nextLastSync = (runStartedAt, result = {}) => {
   if (result.cancelled || result.blocked) return null;
+  if ((result.errors || 0) > 0) return null;
+  // A capped listing's backlog walk just finished (listingBackfill): the
+  // cursor goes to where the walk began, not to this run's start.
+  if (result.cursorAt) return new Date(result.cursorAt).toISOString();
   // Listing hit its page cap: items older than what was listed were never seen.
   // Advancing the cursor would skip them forever, so keep it.
   if (result.truncated) return null;
-  if ((result.errors || 0) > 0) return null;
   const start = runStartedAt instanceof Date ? runStartedAt.getTime() : new Date(runStartedAt).getTime();
   if (!Number.isFinite(start)) return new Date().toISOString();
   return new Date(start - LAST_SYNC_OVERLAP_MS).toISOString();
@@ -38,4 +41,12 @@ const errorRetryDue = (integration, now = Date.now()) => {
   return now - last >= backoff;
 };
 
-module.exports = { nextLastSync, isAuthError, errorRetryDue, LAST_SYNC_OVERLAP_MS };
+// Cursor inputs for a finished sync_jobs row: its failures, plus the flags the
+// run that created it stored in sync_jobs.meta (migration 023).
+const jobCursorResult = (job, errors) => ({
+  errors,
+  truncated: Boolean(job?.meta?.truncated),
+  cursorAt: job?.meta?.cursor_at || undefined,
+});
+
+module.exports = { nextLastSync, jobCursorResult, isAuthError, errorRetryDue, LAST_SYNC_OVERLAP_MS };

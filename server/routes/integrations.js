@@ -4,7 +4,8 @@ const storage    = require('../lib/storage');
 const sync       = require('../services/syncProcessor');
 const { assertInvoiceLimit, assertSourceLimit, assertAutoSyncAllowed } = require('../lib/plans');
 const { handlePlanCheckError } = require('../lib/planErrors');
-const { nextLastSync } = require('../lib/syncCursor');
+const { nextLastSync, jobCursorResult } = require('../lib/syncCursor');
+const { insertSyncJob } = require('../lib/syncJobInsert');
 
 const SCOPES = {
   google_drive: ['https://www.googleapis.com/auth/drive.readonly'],
@@ -266,8 +267,11 @@ exports.resync = async (req, res) => {
   }
 
   // Clear last_sync so the adapter pulls all historical files
-  await supabase.from('integrations').update({ last_sync: null }).eq('id', integration.id);
-  const resetIntegration = { ...integration, last_sync: null };
+  // (and any backlog walk in progress — a resync starts from the newest item)
+  const resetConfig = { ...(integration.config || {}), listing_backfill: null };
+  await supabase.from('integrations').update({ last_sync: null, config: resetConfig })
+    .eq('id', integration.id).eq('user_id', req.user.id);
+  const resetIntegration = { ...integration, last_sync: null, config: resetConfig };
 
   if (integration.type === 'google_drive') {
     try {
@@ -497,20 +501,24 @@ const createDriveSyncJob = async (integration, userId) => {
     .eq('user_id', userId)
     .in('status', ['pending', 'running']);
 
-  const { files, filesFound } = await sync.discoverGoogleDriveFiles(integration, userId);
-  if (!files.length) return { jobId: null, totalFiles: 0, filesFound };
+  const { files, filesFound, jobMeta } = await sync.discoverGoogleDriveFiles(integration, userId);
+  if (!files.length) {
+    // Nothing new to download, but a finished backlog walk still moves the cursor.
+    if (jobMeta?.cursor_at) {
+      await supabase.from('integrations').update({ last_sync: jobMeta.cursor_at })
+        .eq('id', integration.id).eq('user_id', userId);
+    }
+    return { jobId: null, totalFiles: 0, filesFound };
+  }
 
-  const { data: job, error: jobErr } = await supabase
-    .from('sync_jobs')
-    .insert({
-      integration_id: integration.id,
-      user_id:        userId,
-      status:         'pending',
-      file_list:      files,
-      total_files:    files.length,
-    })
-    .select()
-    .single();
+  const { data: job, error: jobErr } = await insertSyncJob({
+    integration_id: integration.id,
+    user_id:        userId,
+    status:         'pending',
+    file_list:      files,
+    total_files:    files.length,
+    ...(jobMeta ? { meta: jobMeta } : {}),
+  }, { returnRow: true });
   if (jobErr) throw jobErr;
   return { jobId: job.id, totalFiles: files.length, filesFound };
 };
@@ -710,7 +718,7 @@ exports.processSyncJob = async (req, res) => {
   if (done && !wasCancelled) {
     await supabase.from('integrations').update({
       // Failed (still-retryable) files hold the cursor, same as a direct run.
-      ...(nextLastSync(job.created_at || new Date(), { errors: newErrors }) ? { last_sync: nextLastSync(job.created_at || new Date(), { errors: newErrors }) } : {}),
+      ...(nextLastSync(job.created_at || new Date(), jobCursorResult(job, newErrors)) ? { last_sync: nextLastSync(job.created_at || new Date(), jobCursorResult(job, newErrors)) } : {}),
       sync_count:    (integration.sync_count || 0) + newAdded,
       status:        'connected',
       error_message: null,
