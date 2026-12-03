@@ -107,7 +107,7 @@ describe('bulkUpdateStatus (server/routes/invoices.js) — bulkActions entitleme
       plan: 'enterprise',
       extra: {
         invoices: () => {
-          const chain = { update: () => chain, in: () => chain, eq: () => chain, select: () => Promise.resolve({ data: [{ id: 'a' }, { id: 'b' }], error: null }) };
+          const chain = { update: () => chain, in: () => chain, eq: () => chain, neq: () => chain, or: () => chain, select: () => Promise.resolve({ data: [{ id: 'a' }, { id: 'b' }], error: null }) };
           return chain;
         },
       },
@@ -119,6 +119,28 @@ describe('bulkUpdateStatus (server/routes/invoices.js) — bulkActions entitleme
 
     expect(res.statusCode).not.toBe(403);
     expect(res.body).toMatchObject({ ok: true, updated: 2 });
+  });
+
+  it('never updates credit notes (filters by status and invoice_type, scoped to user)', async () => {
+    const calls = [];
+    setupSupabase({
+      plan: 'enterprise',
+      extra: {
+        invoices: () => {
+          const rec = name => (...args) => { calls.push([name, ...args]); return chain; };
+          const chain = { update: rec('update'), in: rec('in'), eq: rec('eq'), neq: rec('neq'), or: rec('or'),
+            select: () => Promise.resolve({ data: [{ id: 'a' }], error: null }) };
+          return chain;
+        },
+      },
+    });
+    const invoices = freshRequire('../server/routes/invoices.js', [supabasePath]);
+    const res = makeRes();
+    await invoices.bulkUpdateStatus({ user: { id: 'u1' }, body: { ids: ['a', 'credit-1'], status: 'Paid' } }, res);
+    expect(calls).toContainEqual(['eq', 'user_id', 'u1']);
+    expect(calls).toContainEqual(['neq', 'invoice_type', 'credit']);
+    expect(calls).toContainEqual(['or', 'status.is.null,status.not.ilike.credit']);
+    expect(res.body).toMatchObject({ ok: true, updated: 1, ids: ['a'] });
   });
 
   it('rejects an invalid status value even for an entitled plan', async () => {

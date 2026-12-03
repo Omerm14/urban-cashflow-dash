@@ -3,8 +3,29 @@ export const endOfFollowingMonth  = d => new Date(new Date(d).getFullYear(), new
 export const firstOfFollowingMonth= d => new Date(new Date(d).getFullYear(), new Date(d).getMonth() + 1, 1);
 export const addDays              = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
 
+// Local calendar date → "YYYY-MM-DD". Use this instead of
+// date.toISOString().split("T")[0]: toISOString() converts to UTC, and in
+// Israel (UTC+2/+3) a local-midnight date becomes the PREVIOUS day — every
+// browser-computed due date was one day early.
+export const toYMD = d => {
+  if (!d) return null;
+  const x = d instanceof Date ? d : new Date(d);
+  if (isNaN(x)) return null;
+  return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
+};
+
+// "YYYY-MM-DD" → local-midnight Date (new Date("YYYY-MM-DD") is UTC midnight,
+// which is the previous evening west of UTC and shifts day arithmetic).
+const parseYMD = v => {
+  if (v instanceof Date) return new Date(v.getFullYear(), v.getMonth(), v.getDate());
+  const m = String(v).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? new Date(+m[1], +m[2] - 1, +m[3]) : new Date(v);
+};
+
 export const calcDueDate = (invoiceDate, supplier) => {
   if (!supplier || !invoiceDate) return null;
+  invoiceDate = parseYMD(invoiceDate);
+  if (isNaN(invoiceDate)) return null;
   const t = supplier.terms?.toLowerCase() || "";
   // shotef: end of the same month as the invoice date
   if (t === "shotef") return endOfMonth(invoiceDate);

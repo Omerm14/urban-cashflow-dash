@@ -92,3 +92,17 @@ describe('runGc end-to-end (CASH-47: logos survive a live, non-dry-run pass)', (
     expect(body.orphans).toBe(1);
   });
 });
+
+describe('computeOrphans age guard (an upload whose invoice row is not saved yet is not an orphan)', () => {
+  it('keeps objects younger than 24h and objects with unknown age; deletes old unreferenced ones', () => {
+    const { computeOrphans, MIN_ORPHAN_AGE_MS } = freshGc({}, {});
+    const now = Date.parse('2026-12-02T12:00:00Z');
+    const keys = [
+      { key: 'u1/fresh.pdf', lastModified: now - 60_000 },
+      { key: 'u1/old.pdf', lastModified: now - MIN_ORPHAN_AGE_MS - 1 },
+      { key: 'u1/unknown.pdf', lastModified: null },
+      { key: 'u1/live.pdf', lastModified: now - MIN_ORPHAN_AGE_MS * 10 },
+    ];
+    expect(computeOrphans(keys, new Set(['u1/live.pdf']), now)).toEqual(['u1/old.pdf']);
+  });
+});

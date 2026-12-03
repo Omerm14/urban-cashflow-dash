@@ -108,7 +108,7 @@ describe('resync (CASH-82: manual integration resync hard-blocks over quota)', (
       extra: {
         integrations: () => {
           const chain = {
-            select: () => chain, eq: () => chain, update: () => chain,
+            select: () => chain, eq: () => chain, in: () => chain, update: () => chain,
             single: () => Promise.resolve({ data: integration, error: null }),
             then: (resolve) => resolve({ data: null, error: null }),
           };
@@ -144,7 +144,7 @@ describe('runSync cron auto-sync (CASH-19: skips, does not error, an over-limit 
         from(table) {
           if (table === 'integrations') {
             const chain = {
-              select: () => chain, eq: () => chain,
+              select: () => chain, eq: () => chain, in: () => chain,
               then: (resolve) => resolve({ data: [overLimitIntegration, underLimitIntegration], error: null }),
               update: (patch) => { if (patch.status === 'error') errorUpdates.push(patch); return { eq: () => Promise.resolve({ data: null, error: null }) }; },
             };
@@ -209,7 +209,7 @@ describe('runSync cron auto-sync (CASH-19: skips, does not error, an over-limit 
         from(table) {
           if (table === 'integrations') {
             const chain = {
-              select: () => chain, eq: () => chain,
+              select: () => chain, eq: () => chain, in: () => chain,
               then: (resolve) => resolve({ data: [integration], error: null }),
               update: (patch) => { if (patch.status === 'error') errorUpdates.push(patch); return { eq: () => Promise.resolve({ data: null, error: null }) }; },
             };
@@ -217,14 +217,14 @@ describe('runSync cron auto-sync (CASH-19: skips, does not error, an over-limit 
           }
           if (table === 'subscriptions') {
             const chain = {
-              select: () => chain, eq: () => chain,
+              select: () => chain, eq: () => chain, in: () => chain,
               single: () => Promise.resolve({ data: null, error: { message: 'connection reset', code: '08006' } }),
               upsert: () => Promise.resolve({ data: null, error: null }),
             };
             return chain;
           }
           if (table === 'invoices') {
-            const chain = { select: () => chain, eq: () => chain, gte: () => Promise.resolve({ data: null, error: null, count: 0 }) };
+            const chain = { select: () => chain, eq: () => chain, in: () => chain, gte: () => Promise.resolve({ data: null, error: null, count: 0 }) };
             return chain;
           }
           if (table === 'sync_jobs') {
@@ -348,15 +348,15 @@ describe('WhatsApp webhook (CASH-19-adjacent: unattended ingestion also hard-blo
       exports: {
         from(table) {
           if (table === 'integrations') {
-            const chain = { select: () => chain, eq: () => chain, filter: () => chain, contains: () => chain, maybeSingle: () => Promise.resolve({ data: integration, error: null }) };
+            const chain = { select: () => chain, eq: () => chain, in: () => chain, filter: () => chain, contains: () => chain, maybeSingle: () => Promise.resolve({ data: integration, error: null }) };
             return chain;
           }
           if (table === 'subscriptions') {
-            const chain = { select: () => chain, eq: () => chain, single: () => Promise.resolve({ data: { plan: 'free' }, error: null }), upsert: () => Promise.resolve({ data: null, error: null }) };
+            const chain = { select: () => chain, eq: () => chain, in: () => chain, single: () => Promise.resolve({ data: { plan: 'free' }, error: null }), upsert: () => Promise.resolve({ data: null, error: null }) };
             return chain;
           }
           if (table === 'invoices') {
-            const chain = { select: () => chain, eq: () => chain, gte: () => Promise.resolve({ data: null, error: null, count: 20 }) };
+            const chain = { select: () => chain, eq: () => chain, in: () => chain, gte: () => Promise.resolve({ data: null, error: null, count: 20 }) };
             return chain;
           }
           throw new Error(`unexpected table ${table}`);
@@ -407,7 +407,7 @@ describe('processSyncJob (CASH-42: re-checks the plan quota on every batch, not 
         from(table) {
           if (table === 'sync_jobs') {
             const chain = {
-              select: () => chain, eq: () => chain, or: () => chain,
+              select: () => chain, eq: () => chain, in: () => chain, or: () => chain,
               update: (patch) => { if (patch.status) updatedStatus = patch.status; return chain; },
               maybeSingle: () => Promise.resolve({ data: job, error: null }), // claim succeeds
               then: (resolve) => resolve({ data: null, error: null }),
@@ -415,11 +415,11 @@ describe('processSyncJob (CASH-42: re-checks the plan quota on every batch, not 
             return chain;
           }
           if (table === 'subscriptions') {
-            const chain = { select: () => chain, eq: () => chain, single: () => Promise.resolve({ data: { plan: 'free' }, error: null }), upsert: () => Promise.resolve({ data: null, error: null }) };
+            const chain = { select: () => chain, eq: () => chain, in: () => chain, single: () => Promise.resolve({ data: { plan: 'free' }, error: null }), upsert: () => Promise.resolve({ data: null, error: null }) };
             return chain;
           }
           if (table === 'invoices') {
-            const chain = { select: () => chain, eq: () => chain, gte: () => Promise.resolve({ data: null, error: null, count: 20 }) }; // at free-plan cap (20)
+            const chain = { select: () => chain, eq: () => chain, in: () => chain, gte: () => Promise.resolve({ data: null, error: null, count: 20 }) }; // at free-plan cap (20)
             return chain;
           }
           throw new Error(`unexpected table ${table}`);
@@ -459,22 +459,22 @@ describe('processSyncJob (CASH-42: re-checks the plan quota on every batch, not 
         from(table) {
           if (table === 'sync_jobs') {
             const chain = {
-              select: () => chain, eq: () => chain, or: () => chain, update: () => chain,
+              select: () => chain, eq: () => chain, in: () => chain, or: () => chain, update: () => chain,
               maybeSingle: () => Promise.resolve({ data: job, error: null }),
               then: (resolve) => resolve({ data: null, error: null }),
             };
             return chain;
           }
           if (table === 'subscriptions') {
-            const chain = { select: () => chain, eq: () => chain, single: () => Promise.resolve({ data: { plan: 'pro' }, error: null }), upsert: () => Promise.resolve({ data: null, error: null }) };
+            const chain = { select: () => chain, eq: () => chain, in: () => chain, single: () => Promise.resolve({ data: { plan: 'pro' }, error: null }), upsert: () => Promise.resolve({ data: null, error: null }) };
             return chain;
           }
           if (table === 'invoices') {
-            const chain = { select: () => chain, eq: () => chain, gte: () => Promise.resolve({ data: null, error: null, count: 5 }) };
+            const chain = { select: () => chain, eq: () => chain, in: () => chain, gte: () => Promise.resolve({ data: null, error: null, count: 5 }) };
             return chain;
           }
           if (table === 'integrations') {
-            const chain = { select: () => chain, eq: () => chain, update: () => chain, single: () => Promise.resolve({ data: integration, error: null }), then: (resolve) => resolve({ data: null, error: null }) };
+            const chain = { select: () => chain, eq: () => chain, in: () => chain, update: () => chain, single: () => Promise.resolve({ data: integration, error: null }), then: (resolve) => resolve({ data: null, error: null }) };
             return chain;
           }
           throw new Error(`unexpected table ${table}`);

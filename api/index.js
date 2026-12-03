@@ -93,6 +93,8 @@ const invoices = require('../server/routes/invoices');
 app.delete('/api/invoices/:id',           auth, invoices.remove);
 app.post('/api/invoices/bulk-delete',     auth, invoices.bulkRemove);
 app.post('/api/invoices/bulk-status',     auth, invoices.bulkUpdateStatus);
+app.post('/api/invoices/dedupe',          auth, invoices.dedupe);
+app.post('/api/invoices/dedupe/undo',     auth, invoices.undoDedupe);
 app.get('/api/invoices/export-entitlement', auth, invoices.checkExportEntitlement);
 app.post('/api/attachments/upload',       auth, invoices.uploadAttachment);
 

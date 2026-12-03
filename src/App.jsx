@@ -12,6 +12,7 @@ import { useIsAdmin } from "./hooks/useIsAdmin";
 import { ThemeCtx, LayoutCtx, LangCtx } from "./contexts/AppContexts";
 import { NIGHT, DAY, FONT_UI as SANS, chartPalette } from "./theme";
 import { MONTHS_SHORT } from "./utils/format";
+import { isCreditInv } from "./utils/invoice";
 import enStrings from "./i18n/en";
 import heStrings from "./i18n/he";
 
@@ -24,6 +25,8 @@ import EditInvoiceModal from "./components/EditInvoiceModal";
 import AttachmentPreviewModal from "./components/AttachmentPreviewModal";
 import IntegrationsPage from "./components/IntegrationsPage";
 import UsageBanner from "./components/UsageBanner";
+import DedupeBanner from "./components/DedupeBanner";
+import { isForeign } from "./utils/currency";
 import AdminPage from "./pages/AdminPage";
 import { MissingSuppliersModal, AnomalyModal } from "./components/AlertModals";
 
@@ -91,8 +94,9 @@ export default function App() {
 
   // Real invoice data
   const {
-    suppliers, computed: invoices, allNames, loading: invoicesLoading, loadError, retryLoad,
+    suppliers, computed: invoices, dupeIds, allNames, loading: invoicesLoading, loadError, retryLoad,
     missingSuppliers, anomalyMap,
+    dedupeNotice, dismissDedupeNotice, undoDedupe, previewDedupe, resolveDuplicates,
     addInvoice, updateInvoice, deleteInvoice, bulkMarkPaid, bulkMarkUnpaid, bulkDelete,
     addSupplier, updateSupplier, deleteSupplier, getSupplier,
     refreshInvoices, checkCsvExportEntitlement,
@@ -192,13 +196,14 @@ export default function App() {
   const chartData = useMemo(() => {
     const map = {};
     invoices.forEach(inv => {
-      if (!inv.dueDate) return;
+      if (!inv.dueDate || isForeign(inv)) return;   // chart is in ₪
       // dueDate is "YYYY-MM-DD" — slice instead of constructing a Date per invoice
       const year = Number(inv.dueDate.slice(0, 4));
       const mon = Number(inv.dueDate.slice(5, 7)) - 1;
       const key = `${MONTHS_SHORT[mon]} '${String(year).slice(2)}`;
       if (!map[key]) map[key] = { month: key, _year: year, _mon: mon };
-      map[key][inv.supplier] = (map[key][inv.supplier] || 0) + Number(inv.amount || 0);
+      const g = inv.supplierGroup || inv.supplier;
+      map[key][g] = (map[key][g] || 0) + Number(inv.amount || 0);
     });
     return Object.values(map)
       .sort((a, b) => a._year !== b._year ? a._year - b._year : a._mon - b._mon)
@@ -220,11 +225,14 @@ export default function App() {
     }
     setView("invoices");
   };
-  const handleMarkPaid = useCallback((id) => {
+  const handleMarkPaid = useCallback(async (id) => {
     const inv = invoices.find(i => i.id === id);
-    const isPaid = inv?.status === "Paid" || inv?.status === "paid";
-    updateInvoice(id, { status: isPaid ? "Unpaid" : "Paid" });
-  }, [updateInvoice, invoices]);
+    // Credit notes are never toggled Paid/Unpaid — that erased their Credit status.
+    if (!inv || isCreditInv(inv)) return;
+    const isPaid = inv.status === "Paid" || inv.status === "paid";
+    try { await updateInvoice(id, { status: isPaid ? "Unpaid" : "Paid" }); }
+    catch { showTransientError(t("inv_action_failed")); }
+  }, [updateInvoice, invoices, showTransientError, t]);
   // Routed through the server (bulkMarkPaid/bulkMarkUnpaid, CASH-95) rather than
   // looping updateInvoice per id: a per-id loop writes straight to Supabase
   // under RLS, which scopes by user_id but not by the bulkActions plan
@@ -320,6 +328,7 @@ export default function App() {
               {(isAtLimit || isNearLimit) && (
                 <UsageBanner plan={plan} used={planUsed} limit={planLimit} remaining={planLimit - planUsed} onUpgrade={handleUpgradeClick} />
               )}
+              <DedupeBanner notice={dedupeNotice} onUndo={undoDedupe} onDismiss={dismissDedupeNotice} />
               {loadError && (
                 <div role="alert" style={{ display: "flex", alignItems: "center", gap: 12, margin: "16px clamp(20px,3vw,36px) 0", padding: "12px 16px", background: T.redTint, border: `1px solid ${T.redBdr}`, borderRadius: 10, fontFamily: SANS, fontSize: 13, color: T.t1 }}>
                   <span style={{ flex: 1 }}>{t("data_load_error")}</span>
@@ -333,7 +342,7 @@ export default function App() {
                         extracting={extracting} uploadProgress={uploadProgress}
                         invoices={invoices} onContinue={() => setOnboardingDismissed(true)} />
                     : <DashboardView invoices={invoices} suppliers={suppliers} loading={invoicesLoading} onPayAll={handlePayAll} chartData={chartData} supplierNames={allNames} supplierColor={getSupplierColor} user={user} onMissingAlert={() => setShowMissingModal(true)} onAnomalyAlert={() => setShowAnomalyModal(true)} missingSuppliers={missingSuppliers} anomalyMap={anomalyMap} onViewMonth={handleViewMonth} onNavigateFiltered={(status) => { setView("invoices"); setInitialFilterStatus(status); }} />)}
-                  {view === "invoices" && <InvoicesView invoices={invoices} loading={invoicesLoading} selectedMonth={selectedMonth} onMonthChange={setSelectedMonth} onMarkPaid={handleMarkPaid} onAddSupplier={addSupplier} onDeleteInvoice={deleteInvoice} onBulkPaid={handleBulkPaid} onBulkUnpaid={handleBulkUnpaid} onBulkDelete={bulkDelete} preSelectAll={preSelectAll} onEditInvoice={setEditInvoice} anomalyMap={anomalyMap} missingSuppliers={missingSuppliers} onMissingAlert={() => setShowMissingModal(true)} initialFilterStatus={initialFilterStatus} initialSelectedId={deepLinkInvoiceId} onViewAttachment={handleViewAttachment} supplierColor={getSupplierColor} entitlements={entitlements} onUpgrade={handleUpgradeClick} onCheckExportEntitlement={checkCsvExportEntitlement} />}
+                  {view === "invoices" && <InvoicesView invoices={invoices} loading={invoicesLoading} selectedMonth={selectedMonth} onMonthChange={setSelectedMonth} onMarkPaid={handleMarkPaid} onAddSupplier={addSupplier} onDeleteInvoice={deleteInvoice} onBulkPaid={handleBulkPaid} onBulkUnpaid={handleBulkUnpaid} onBulkDelete={bulkDelete} onError={showTransientError} dupeIds={dupeIds} preSelectAll={preSelectAll} onEditInvoice={setEditInvoice} anomalyMap={anomalyMap} missingSuppliers={missingSuppliers} onMissingAlert={() => setShowMissingModal(true)} initialFilterStatus={initialFilterStatus} initialSelectedId={deepLinkInvoiceId} onViewAttachment={handleViewAttachment} supplierColor={getSupplierColor} entitlements={entitlements} onUpgrade={handleUpgradeClick} onCheckExportEntitlement={checkCsvExportEntitlement} onPreviewDedupe={previewDedupe} onResolveDuplicates={resolveDuplicates} />}
                   {view === "collections" && <CollectionsView {...collections} selectedMonth={collMonth} onMonthChange={setCollMonth} deepLink={collDeepLink} />}
                   {view === "calendar" && <CalendarView computed={invoices} receivables={collections.receivables} customers={collections.customers} calMonth={calMonth} setCalMonth={setCalMonth} color={getSupplierColor} onOpenCustomer={(customerId, month) => { setView("collections"); if (month) setCollMonth(month); setCollDeepLink({ customerId, nonce: Date.now() }); }} />}
                   {view === "integrations" && <IntegrationsPage

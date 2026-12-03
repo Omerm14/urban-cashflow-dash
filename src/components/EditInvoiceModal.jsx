@@ -1,4 +1,4 @@
-import { calcDueDate, currency } from "../utils/dates";
+import { calcDueDate, currency, toYMD } from "../utils/dates";
 import { STATUS } from "../constants";
 import { useT, useLang } from "../contexts/AppContexts";
 import { FONT_UI as SANS, FONT_DISPLAY as DISPLAY, FONT_MONO as MONO } from "../theme";
@@ -34,7 +34,7 @@ export default function EditInvoiceModal({ editInvoice, setEditInvoice, supplier
       const sup = getSupplier(u.supplier);
       if (sup && sup.terms !== "custom") {
         const d = calcDueDate(u.invoiceDate, sup);
-        if (d) u.dueDate = d.toISOString().split("T")[0];
+        if (d) u.dueDate = toYMD(d);
       }
     }
     setEditInvoice(u);
@@ -88,7 +88,7 @@ export default function EditInvoiceModal({ editInvoice, setEditInvoice, supplier
             onChange={e => {
               const sup = getSupplier(e.target.value);
               const due = editInvoice.invoiceDate && sup ? calcDueDate(editInvoice.invoiceDate, sup) : null;
-              setEditInvoice({ ...editInvoice, supplier: e.target.value, dueDate: due ? due.toISOString().split("T")[0] : (editInvoice.dueDate || editInvoice.due_date || "") });
+              setEditInvoice({ ...editInvoice, supplier: e.target.value, dueDate: due ? toYMD(due) : (editInvoice.dueDate || editInvoice.due_date || "") });
             }}>
             <option value="">— {t("inv_select_supplier")} —</option>
             {suppliers.map(s => <option key={s.id} value={s.name}>{s.name} · {s.terms}</option>)}

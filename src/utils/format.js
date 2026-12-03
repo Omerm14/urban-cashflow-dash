@@ -22,7 +22,11 @@ export const fmtMonth = (ym) => {
 };
 
 // "2026-07-15" → "Jul 15, 2026"
+// Anything that isn't an ISO date (e.g. "15/10/2026" from OCR) is shown as
+// written rather than "Invalid Date".
 export const fmtDate = (d) => {
   if (!d) return "—";
-  return new Date(d + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  const dt = /^\d{4}-\d{2}-\d{2}$/.test(String(d)) ? new Date(d + "T12:00:00") : null;
+  if (!dt || Number.isNaN(dt.getTime())) return String(d);
+  return dt.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 };

@@ -8,6 +8,7 @@ import {
 } from "../../utils/collections";
 import { Avatar, CollectionPill, PaymentMethodLabel, monthLong, monthShortName, dm, dmy } from "./shared";
 import { Plus, Pencil, Check, ChevronLeft, ChevronRight, Calendar, HandCoins, Undo2, Sparkles, Filter, X, Clock } from "lucide-react";
+import { isRtlLang, pageScrollLeft } from "../../utils/rtl";
 
 const PILL_WIDTH = 104;
 const PILLS_VISIBLE = 6;
@@ -111,11 +112,12 @@ function MonthScroller({ pills, selected, onSelect, receivables }) {
   useEffect(() => {
     ref.current?.querySelector(`[data-ym="${selected}"]`)?.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
   }, [selected]);
-  const page = dir => { const el = ref.current; if (el) el.scrollBy({ left: dir * Math.max(el.clientWidth * 0.6, 120), behavior: "smooth" }); };
+  const rtl = isRtlLang(lang);
+  const page = dir => { const el = ref.current; if (el) el.scrollBy({ left: pageScrollLeft(dir, el.clientWidth, rtl), behavior: "smooth" }); };
   const arrow = { display: "flex", alignItems: "center", justifyContent: "center", width: 28, height: 28, flexShrink: 0, borderRadius: "50%", background: "transparent", border: `1px solid ${T.bdr}`, color: T.t2, cursor: "pointer" };
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 6, flex: "1 1 320px", minWidth: 0 }}>
-      <button onClick={() => page(-1)} aria-label={t("inv_month_prev")} style={arrow}><ChevronLeft size={14} aria-hidden="true" /></button>
+      <button onClick={() => page(-1)} aria-label={t("inv_month_prev")} style={arrow}>{rtl ? <ChevronRight size={14} aria-hidden="true" /> : <ChevronLeft size={14} aria-hidden="true" />}</button>
       <div ref={ref} className="scroll-hidden" style={{ display: "flex", gap: 6, overflowX: "auto", flex: "1 1 auto", maxWidth: PILLS_VISIBLE * (PILL_WIDTH + 6) - 6, minWidth: 0, scrollBehavior: "smooth" }}>
         {pills.map(ym => {
           const active = ym === selected;
@@ -129,7 +131,7 @@ function MonthScroller({ pills, selected, onSelect, receivables }) {
           );
         })}
       </div>
-      <button onClick={() => page(1)} aria-label={t("inv_month_next")} style={arrow}><ChevronRight size={14} aria-hidden="true" /></button>
+      <button onClick={() => page(1)} aria-label={t("inv_month_next")} style={arrow}>{rtl ? <ChevronLeft size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}</button>
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import { sumAmount } from "./invoice.js";
 // Client-side sorting for the Invoices view (table + grouped).
 // Pure + side-effect free so it can be unit-tested and reused.
 
@@ -62,17 +63,19 @@ export function sortInvoices(invoices, key, dir = "asc") {
  * (the original grouped-view behaviour). Sorting by amount orders groups by
  * their total instead, which is what users expect from "biggest first".
  */
-export function groupBySupplier(sortedInvoices, key, dir = "asc") {
+export function groupBySupplier(sortedInvoices, key, dir = "asc", nameOf = (inv) => inv.supplier) {
   const map = new Map();
   for (const inv of sortedInvoices) {
-    if (!map.has(inv.supplier)) map.set(inv.supplier, []);
-    map.get(inv.supplier).push(inv);
+    const name = nameOf(inv);
+    if (!map.has(name)) map.set(name, []);
+    map.get(name).push(inv);
   }
   const groups = [...map.entries()];
   if (!key || !SORT_KEYS.includes(key)) return groups.sort(([a], [b]) => collator.compare(String(a ?? ""), String(b ?? "")));
   if (key === "amount") {
     const mul = dir === "desc" ? -1 : 1;
-    const total = (list) => list.reduce((s, i) => s + (Number(i.amount) || 0), 0);
+    // ₪ only: a foreign-currency invoice is not counted as shekels.
+    const total = (list) => sumAmount(list);
     return groups.sort(([, a], [, b]) => (total(a) - total(b)) * mul);
   }
   return groups;

@@ -105,8 +105,11 @@ exports.objectSize = async (key, backend) => {
 };
 
 // List every object key in the active backend. Used by the orphan GC job.
-exports.listAllKeys = async () => {
+// withMeta: true → [{ key, lastModified }] (lastModified: ms epoch or null),
+// so GC can skip objects too new to have their invoice row yet.
+exports.listAllKeys = async ({ withMeta = false } = {}) => {
   const backend = activeBackend();
+  const toTime = v => { const t = v ? new Date(v).getTime() : NaN; return Number.isFinite(t) ? t : null; };
   if (backend === 'r2') {
     const { ListObjectsV2Command } = require('@aws-sdk/client-s3');
     const keys = [];
@@ -115,7 +118,7 @@ exports.listAllKeys = async () => {
       const out = await r2Client().send(new ListObjectsV2Command({
         Bucket: r2Bucket(), ContinuationToken: token,
       }));
-      (out.Contents || []).forEach(o => keys.push(o.Key));
+      (out.Contents || []).forEach(o => keys.push(withMeta ? { key: o.Key, lastModified: toTime(o.LastModified) } : o.Key));
       token = out.IsTruncated ? out.NextContinuationToken : undefined;
     } while (token);
     return keys;
@@ -134,7 +137,10 @@ exports.listAllKeys = async () => {
       if (!data || !data.length) break;
       for (const entry of data) {
         // A folder entry has no `id`; a file entry has one.
-        if (entry.id) keys.push(prefix ? `${prefix}/${entry.name}` : entry.name);
+        if (entry.id) {
+          const key = prefix ? `${prefix}/${entry.name}` : entry.name;
+          keys.push(withMeta ? { key, lastModified: toTime(entry.updated_at || entry.created_at) } : key);
+        }
         else await listDir(prefix ? `${prefix}/${entry.name}` : entry.name);
       }
       if (data.length < pageSize) break;
@@ -142,6 +148,31 @@ exports.listAllKeys = async () => {
     }
   };
   await listDir('');
+  return keys;
+};
+
+// Every key under a prefix (e.g. "logos/<userId>/") on `backend` (default:
+// the active one).
+exports.listKeysWithPrefix = async (prefix, backend = activeBackend()) => {
+  const clean = prefix.replace(/\/+$/, '');
+  if (backend === 'r2') {
+    const { ListObjectsV2Command } = require('@aws-sdk/client-s3');
+    const keys = [];
+    let token;
+    do {
+      const out = await r2Client().send(new ListObjectsV2Command({ Bucket: r2Bucket(), Prefix: `${clean}/`, ContinuationToken: token }));
+      (out.Contents || []).forEach(o => keys.push(o.Key));
+      token = out.IsTruncated ? out.NextContinuationToken : undefined;
+    } while (token);
+    return keys;
+  }
+  const keys = [];
+  for (let offset = 0; ; offset += 1000) {
+    const { data, error } = await supabase.storage.from(BUCKET).list(clean, { limit: 1000, offset });
+    if (error) throw new Error(error.message);
+    (data || []).filter(e => e.id).forEach(e => keys.push(`${clean}/${e.name}`));
+    if (!data || data.length < 1000) break;
+  }
   return keys;
 };
 

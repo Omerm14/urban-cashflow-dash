@@ -8,6 +8,8 @@ const { jsonrepair } = require('jsonrepair');
 
 const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 const MODEL  = 'claude-sonnet-4-6';
+// Kept modest: output speed bounds the call time, and Vercel functions stop at 60s.
+const MAX_TOKENS_RETRY = 8192;
 
 // ─── Prompt fragments ────────────────────────────────────────────────────────
 
@@ -23,8 +25,9 @@ const DATE_RULE = `INVOICE DATE — Israeli format is DD/MM/YYYY or DD/MM/YY (da
 
 const CREDIT_RULE = `TYPE — use "credit" ONLY if the document title/header explicitly says חשבונית זיכוי, מסמך זיכוי, or Credit Note. Regular invoices that mention a refund in a line item are still "invoice". Default: "invoice".`;
 
-const COMMON_FIELDS = `INVOICE NUMBER: the number next to חשבונית מס׳ / מספר חשבונית / Invoice No.
-AMOUNT: the final total (סה"כ לתשלום / Total) as a positive number.`;
+const COMMON_FIELDS = `INVOICE NUMBER: the number next to חשבונית מס׳ / מספר חשבונית / Invoice No. Copy it exactly as printed, in left-to-right reading order (e.g. "SI266000658", not "266000658SI"); keep its letters and digits, do not add or drop characters.
+AMOUNT: the final total (סה"כ לתשלום / Total) as a positive number.
+CURRENCY: ISO code of that total — "ILS" for ₪ / ש"ח / NIS or when no currency is shown; otherwise e.g. "USD", "EUR".`;
 
 // Single image (JPG, PNG, rendered PDF page, WhatsApp attachment)
 const EXTRACT_PROMPT = `Extract invoice data from this document.
@@ -38,7 +41,7 @@ ${COMMON_FIELDS}
 ${CREDIT_RULE}
 
 Return ONLY valid JSON — no markdown, no explanation:
-{"supplier":"<legal company name from letterhead>","invoiceNo":"<invoice number>","invoiceDate":"<YYYY-MM-DD>","amount":<positive number>,"type":"invoice"}`;
+{"supplier":"<legal company name from letterhead>","invoiceNo":"<invoice number>","invoiceDate":"<YYYY-MM-DD>","amount":<positive number>,"currency":"ILS","type":"invoice"}`;
 
 // Multi-page PDF sent as a document
 const EXTRACT_MULTI_PROMPT = `Extract ALL invoice data from this PDF. Each page is a SEPARATE, INDEPENDENT invoice from a DIFFERENT supplier.
@@ -56,7 +59,7 @@ ${COMMON_FIELDS}
 ${CREDIT_RULE}
 
 Return ONLY a valid JSON array — one object per invoice page, skip non-invoice pages, no markdown, no explanation:
-[{"supplier":"<legal company name from letterhead>","invoiceNo":"<invoice number>","invoiceDate":"<YYYY-MM-DD>","amount":<positive number>,"type":"invoice"}]`;
+[{"supplier":"<legal company name from letterhead>","invoiceNo":"<invoice number>","invoiceDate":"<YYYY-MM-DD>","amount":<positive number>,"currency":"ILS","type":"invoice"}]`;
 
 // Collections import: free-form SMS / phone-note text → receivables (money owed TO the user).
 const collectionsPrompt = (text, today) => `You are reading a small Israeli business owner's own notes and text messages about money their CUSTOMERS owe them (receivables / גבייה). Extract every receivable mentioned.
@@ -146,6 +149,10 @@ const logUsage = (userId, msg) => {
   }).then(({ error }) => { if (error) console.error('usage log:', error.message); });
 };
 
+const assertComplete = msg => {
+  if (msg.stop_reason === 'max_tokens') throw new Error('Extraction truncated (max_tokens)');
+};
+
 const collectText = msg => msg.content.map(b => b.text || '').join('').trim();
 
 // ─── Public extraction API ───────────────────────────────────────────────────
@@ -165,8 +172,17 @@ const extractFromBuffer = async (buffer, mediaType, userId) => {
         { type: 'text', text: EXTRACT_PROMPT },
       ];
 
-  const msg = await callClaude({ messages: [{ role: 'user', content }], maxTokens: isPdf ? 4096 : 1000 });
+  let msg = await callClaude({ messages: [{ role: 'user', content }], maxTokens: isPdf ? 4096 : 1000 });
   logUsage(userId, msg);
+  // A response cut off at max_tokens is a truncated JSON array: jsonrepair
+  // would "fix" it by dropping the last pages, and the file would then be
+  // marked processed with those invoices lost. Retry once with room to spare,
+  // and fail (so nothing is saved and the file is retried) if still cut off.
+  if (msg.stop_reason === 'max_tokens') {
+    msg = await callClaude({ messages: [{ role: 'user', content }], maxTokens: MAX_TOKENS_RETRY });
+    logUsage(userId, msg);
+    if (msg.stop_reason === 'max_tokens') throw new Error('Extraction truncated (max_tokens) — document too long to extract in one call');
+  }
 
   const parsed = extractJson(collectText(msg), true); // always wantArray
   return Array.isArray(parsed) ? parsed : [parsed];
@@ -182,6 +198,7 @@ const extractFromImageB64 = async (b64, mediaType, userId) => {
     maxTokens: 1000,
   });
   logUsage(userId, msg);
+  assertComplete(msg);
   return extractJson(collectText(msg), false);
 };
 

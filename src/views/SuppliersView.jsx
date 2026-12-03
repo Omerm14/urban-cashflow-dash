@@ -25,7 +25,7 @@ export default function SuppliersView({ suppliers, loading, onAdd, onUpdate, onD
 
   if (loading) return <ListSkeleton rows={5} label={t("nav_suppliers")} />;
 
-  const TERMS = ["all", "shotef_plus(75)", "shotef_plus(45)", "shotef_plus(30)", "shotef", "immediate", "net75", "net45", "net30"];
+  const TERMS = ["all", "shotef_plus(90)", "shotef_plus(75)", "shotef_plus(60)", "shotef_plus(45)", "shotef_plus(30)", "shotef", "immediate", "net75", "net45", "net30"];
   const filtered = filterTerm === "all" ? suppliers : suppliers.filter(s => s.terms === filterTerm);
   const inp = { flex: 1, padding: "6px 10px", background: T.surf2, border: `1px solid ${T.bdr}`, borderRadius: 5, fontFamily: SANS, fontSize: 12, color: T.t1, minWidth: 0, outline: "none" };
 

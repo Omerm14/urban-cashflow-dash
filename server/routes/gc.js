@@ -75,9 +75,21 @@ exports.fetchAllReferencedPaths = fetchAllReferencedPaths;
 // superseded/re-uploaded logo — never re-referenced, never deleted — against
 // zero risk of deleting a live one. Revisit only if that storage cost matters.
 const LOGO_KEY_PREFIX = 'logos/';
-const computeOrphans = (allKeys, referenced) =>
-  allKeys.filter(k => !k.startsWith(LOGO_KEY_PREFIX) && !referenced.has(k));
+// Upload happens BEFORE the invoice row points at the object (manual upload:
+// the browser saves the row after /attachments/upload returns; sync: the row
+// is updated with attachment_path after insert). A GC run in that window would
+// delete a file that is about to be referenced, so recent objects are skipped.
+// Entries may be plain keys (no age known → legacy behaviour) or
+// { key, lastModified } from listAllKeys({ withMeta: true }); an object whose
+// age can't be read is kept.
+const MIN_ORPHAN_AGE_MS = 24 * 60 * 60 * 1000;
+const computeOrphans = (allKeys, referenced, now = Date.now()) =>
+  allKeys
+    .filter(e => typeof e === 'string' || (e.lastModified != null && now - e.lastModified >= MIN_ORPHAN_AGE_MS))
+    .map(e => (typeof e === 'string' ? e : e.key))
+    .filter(k => !k.startsWith(LOGO_KEY_PREFIX) && !referenced.has(k));
 exports.computeOrphans = computeOrphans;
+exports.MIN_ORPHAN_AGE_MS = MIN_ORPHAN_AGE_MS;
 
 exports.runGc = async (req, res) => {
   if (!secretOk(req)) return res.status(401).json({ error: 'Unauthorized' });
@@ -94,7 +106,7 @@ exports.runGc = async (req, res) => {
     const referencedPaths = await fetchAllReferencedPaths();
     const referenced = new Set(referencedPaths);
 
-    const allKeys = await storage.listAllKeys();
+    const allKeys = await storage.listAllKeys({ withMeta: true });
     const orphans = computeOrphans(allKeys, referenced);
 
     if (!dryRun) {

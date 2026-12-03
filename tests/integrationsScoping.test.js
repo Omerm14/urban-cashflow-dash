@@ -84,11 +84,11 @@ describe('processSyncJob (integrations.js, real module, mocked Supabase + sync)'
           // assertInvoiceLimit (CASH-42: re-checked on every batch) — resolve a
           // comfortably-under-limit usage so it doesn't interfere with this test.
           if (table === 'subscriptions') {
-            const c = { select: () => c, eq: () => c, single: () => Promise.resolve({ data: { plan: 'pro' }, error: null }), upsert: () => Promise.resolve({ data: null, error: null }) };
+            const c = { select: () => c, eq: () => c, in: () => c, single: () => Promise.resolve({ data: { plan: 'pro' }, error: null }), upsert: () => Promise.resolve({ data: null, error: null }) };
             return c;
           }
           if (table === 'invoices') {
-            const c = { select: () => c, eq: () => c, gte: () => Promise.resolve({ data: null, error: null, count: 1 }) };
+            const c = { select: () => c, eq: () => c, in: () => c, gte: () => Promise.resolve({ data: null, error: null, count: 1 }) };
             return c;
           }
           throw new Error(`unexpected table ${table}`);
@@ -131,6 +131,7 @@ describe('runSync stale-job resume (cron.js, real module, mocked Supabase + sync
             const c = {
               select: () => c,
               eq: (col, val) => { if (isStaleLookup) integrationEqCalls.push([col, val]); return c; },
+              in: () => c,
               single: () => Promise.resolve({ data: integration, error: null }),
               then: (resolve) => resolve({ data: [], error: null }), // no integrations due
             };

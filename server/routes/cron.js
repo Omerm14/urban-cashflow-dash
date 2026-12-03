@@ -1,4 +1,5 @@
 const supabase = require('../lib/supabase');
+const { nextLastSync, jobCursorResult, isAuthError, errorRetryDue } = require('../lib/syncCursor');
 const sync     = require('../services/syncProcessor');
 const { assertInvoiceLimit } = require('../lib/plans');
 const BATCH_SIZE = 5;  // larger batch for cron (no timeout pressure)
@@ -30,7 +31,9 @@ exports.runSync = async (req, res) => {
     .from('integrations')
     .select('*')
     .eq('auto_sync_enabled', true)
-    .eq('status', 'connected');
+    // 'error' too: one transient failure used to turn auto-sync off for good.
+    // errorRetryDue() applies backoff and skips revoked-auth errors.
+    .in('status', ['connected', 'error']);
 
   if (error) {
     console.error('[cron] error:', error.message);
@@ -39,6 +42,8 @@ exports.runSync = async (req, res) => {
 
   const now = Date.now();
   const due = (integrations || []).filter(i => {
+    if (!errorRetryDue(i, now)) return false;
+    if (i.status === 'error') return true; // backoff elapsed — retry now
     if (!i.last_sync) return true;
     const freqMs = (i.sync_frequency_min || 60) * 60 * 1000;
     return now - new Date(i.last_sync).getTime() >= freqMs;
@@ -47,6 +52,7 @@ exports.runSync = async (req, res) => {
   console.log(`[cron] ${due.length} integration(s) due for sync`);
 
   const syncIntegration = async integration => {
+    const runStartedAt = new Date();
     try {
       // Skip (not error) an integration whose owner is at/over their plan's
       // monthly invoice quota — auto_sync_enabled is never reset on plan
@@ -61,10 +67,11 @@ exports.runSync = async (req, res) => {
       // additionally return `blocked` when a prior sync_jobs run for this
       // integration is still active — resumed separately by the stale-job
       // pickup below.
-      let added = 0, blocked = null;
-      if (integration.type === 'google_drive')      ({ added, blocked } = await sync.syncGoogleDrive(integration, integration.user_id));
-      else if (integration.type === 'gmail')         ({ added, blocked } = await sync.syncGmail(integration, integration.user_id));
-      else if (integration.type === 'green_invoice') ({ added } = await sync.syncGreenInvoice(integration, integration.user_id));
+      let result = {};
+      if (integration.type === 'google_drive')      result = await sync.syncGoogleDrive(integration, integration.user_id);
+      else if (integration.type === 'gmail')         result = await sync.syncGmail(integration, integration.user_id);
+      else if (integration.type === 'green_invoice') result = await sync.syncGreenInvoice(integration, integration.user_id);
+      const added = result.added || 0, blocked = result.blocked || null;
 
       if (blocked) {
         // Nothing ran this tick — leave last_sync/status untouched so the next
@@ -74,8 +81,9 @@ exports.runSync = async (req, res) => {
         return { id: integration.id, type: integration.type, added: 0, skipped: `blocked:${blocked}` };
       }
 
+      const lastSync = nextLastSync(runStartedAt, result);
       await supabase.from('integrations').update({
-        last_sync:     new Date().toISOString(),
+        ...(lastSync ? { last_sync: lastSync } : {}),
         sync_count:    (integration.sync_count || 0) + added,
         status:        'connected',
         error_message: null,
@@ -97,10 +105,13 @@ exports.runSync = async (req, res) => {
         return { id: integration.id, type: integration.type, added: 0, skipped: 'plan_lookup_failed' };
       }
       console.error(`[cron] sync failed for ${integration.id}:`, err.message);
+      const authDead = isAuthError(err.message);
       await supabase.from('integrations').update({
-        status:        'error',
-        error_message: err.message,
-        error_count:   (integration.error_count || 0) + 1,
+        // Revoked Google auth can't be fixed by retrying: mark it disconnected
+        // (same as the manual-sync path) so the UI asks the user to reconnect.
+        status:        authDead ? 'disconnected' : 'error',
+        error_message: authDead ? 'Google authorization expired. Please reconnect.' : err.message,
+        error_count:   authDead ? 0 : (integration.error_count || 0) + 1,
         last_error_at: new Date().toISOString(),
       }).eq('id', integration.id);
       throw err;
@@ -158,15 +169,21 @@ exports.runSync = async (req, res) => {
       const newErrors = claimed.errors + batchErrors;
       const done      = newCursor >= claimed.total_files;
 
-      await supabase.from('sync_jobs').update({
+      // Guarded on status='running' (we claimed it as running): a user cancel
+      // that landed mid-batch must not be overwritten.
+      const { data: progressed } = await supabase.from('sync_jobs').update({
         cursor: newCursor, added: newAdded, errors: newErrors,
         status: done ? 'done' : 'pending',  // pending so next cron tick picks up remainder
         updated_at: new Date().toISOString(),
-      }).eq('id', claimed.id);
+      }).eq('id', claimed.id).eq('user_id', claimed.user_id).eq('status', 'running').select('id');
+      const wasCancelled = Array.isArray(progressed) && progressed.length === 0;
 
-      if (done) {
+      if (done && !wasCancelled) {
         await supabase.from('integrations').update({
-          last_sync: new Date().toISOString(),
+          // The job's file list was taken when it was created; anything added
+          // since must still be picked up, so the cursor is the job's start.
+          // Failed (still-retryable) files hold the cursor, same as a direct run.
+          ...(nextLastSync(claimed.created_at || new Date(), jobCursorResult(claimed, newErrors)) ? { last_sync: nextLastSync(claimed.created_at || new Date(), jobCursorResult(claimed, newErrors)) } : {}),
           sync_count: (integration.sync_count || 0) + newAdded,
           status: 'connected', error_message: null, error_count: 0,
         }).eq('id', integration.id);

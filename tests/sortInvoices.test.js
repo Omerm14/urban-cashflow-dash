@@ -68,3 +68,22 @@ describe("groupBySupplier", () => {
     expect(groupBySupplier(sorted, "dueDate", "asc").map(([s]) => s)).toEqual(["Amazon", "בזק", "Zara"]);
   });
 });
+
+describe("groupBySupplier — merged with supplier grouping + currency", () => {
+  it("groups by a custom name (matched saved supplier), so OCR spelling variants stay together", () => {
+    const list = [
+      { id: "1", supplier: "אילנס שיווק", supplierGroup: "אילנס שיווק והפצה", amount: 10 },
+      { id: "2", supplier: 'אילנס שיווק והפצה בע"מ', supplierGroup: "אילנס שיווק והפצה", amount: 20 },
+    ];
+    const groups = groupBySupplier(list, null, "asc", (i) => i.supplierGroup || i.supplier);
+    expect(groups).toHaveLength(1);
+    expect(groups[0][0]).toBe("אילנס שיווק והפצה");
+  });
+  it("amount sort orders groups by their ₪ total — foreign invoices are not summed as shekels", () => {
+    const list = [
+      { id: "a", supplier: "Canva", amount: 5000, currency: "USD" },
+      { id: "b", supplier: "Tnuva", amount: 100 },
+    ];
+    expect(groupBySupplier(list, "amount", "desc").map(([n]) => n)).toEqual(["Tnuva", "Canva"]);
+  });
+});

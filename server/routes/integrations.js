@@ -4,6 +4,8 @@ const storage    = require('../lib/storage');
 const sync       = require('../services/syncProcessor');
 const { assertInvoiceLimit, assertSourceLimit, assertAutoSyncAllowed } = require('../lib/plans');
 const { handlePlanCheckError } = require('../lib/planErrors');
+const { nextLastSync, jobCursorResult } = require('../lib/syncCursor');
+const { insertSyncJob } = require('../lib/syncJobInsert');
 
 const SCOPES = {
   google_drive: ['https://www.googleapis.com/auth/drive.readonly'],
@@ -265,8 +267,11 @@ exports.resync = async (req, res) => {
   }
 
   // Clear last_sync so the adapter pulls all historical files
-  await supabase.from('integrations').update({ last_sync: null }).eq('id', integration.id);
-  const resetIntegration = { ...integration, last_sync: null };
+  // (and any backlog walk in progress — a resync starts from the newest item)
+  const resetConfig = { ...(integration.config || {}), listing_backfill: null };
+  await supabase.from('integrations').update({ last_sync: null, config: resetConfig })
+    .eq('id', integration.id).eq('user_id', req.user.id);
+  const resetIntegration = { ...integration, last_sync: null, config: resetConfig };
 
   if (integration.type === 'google_drive') {
     try {
@@ -284,6 +289,7 @@ exports.resync = async (req, res) => {
   }
 
   try {
+    const runStartedAt = new Date();
     let result = { added: 0, filesFound: 0, errors: 0 };
     if (integration.type === 'gmail')              result = await sync.syncGmail(resetIntegration, req.user.id);
     else if (integration.type === 'green_invoice') result = await sync.syncGreenInvoice(resetIntegration, req.user.id);
@@ -292,7 +298,7 @@ exports.resync = async (req, res) => {
     // sync_jobs run still in progress — leave last_sync null (already cleared
     // above) so the next attempt still pulls the full history, not just from here.
     await supabase.from('integrations').update({
-      ...(result.cancelled || result.blocked ? {} : { last_sync: new Date().toISOString() }),
+      ...(nextLastSync(runStartedAt, result) ? { last_sync: nextLastSync(runStartedAt, result) } : {}),
       sync_count:       (integration.sync_count || 0) + result.added,
       status:           'connected',
       error_message:    null,
@@ -492,22 +498,27 @@ const createDriveSyncJob = async (integration, userId) => {
   await supabase.from('sync_jobs')
     .update({ status: 'cancelled' })
     .eq('integration_id', integration.id)
+    .eq('user_id', userId)
     .in('status', ['pending', 'running']);
 
-  const { files, filesFound } = await sync.discoverGoogleDriveFiles(integration, userId);
-  if (!files.length) return { jobId: null, totalFiles: 0, filesFound };
+  const { files, filesFound, jobMeta } = await sync.discoverGoogleDriveFiles(integration, userId);
+  if (!files.length) {
+    // Nothing new to download, but a finished backlog walk still moves the cursor.
+    if (jobMeta?.cursor_at) {
+      await supabase.from('integrations').update({ last_sync: jobMeta.cursor_at })
+        .eq('id', integration.id).eq('user_id', userId);
+    }
+    return { jobId: null, totalFiles: 0, filesFound };
+  }
 
-  const { data: job, error: jobErr } = await supabase
-    .from('sync_jobs')
-    .insert({
-      integration_id: integration.id,
-      user_id:        userId,
-      status:         'pending',
-      file_list:      files,
-      total_files:    files.length,
-    })
-    .select()
-    .single();
+  const { data: job, error: jobErr } = await insertSyncJob({
+    integration_id: integration.id,
+    user_id:        userId,
+    status:         'pending',
+    file_list:      files,
+    total_files:    files.length,
+    ...(jobMeta ? { meta: jobMeta } : {}),
+  }, { returnRow: true });
   if (jobErr) throw jobErr;
   return { jobId: job.id, totalFiles: files.length, filesFound };
 };
@@ -550,6 +561,7 @@ exports.triggerSync = async (req, res) => {
   }
 
   try {
+    const runStartedAt = new Date();
     let result = { added: 0, filesFound: 0, errors: 0 };
     if (integration.type === 'gmail')              result = await sync.syncGmail(integration, req.user.id);
     else if (integration.type === 'green_invoice') result = await sync.syncGreenInvoice(integration, req.user.id);
@@ -559,7 +571,7 @@ exports.triggerSync = async (req, res) => {
     // never reached (already-saved items are deduped on re-scan, so this is safe). Same
     // for `blocked` — a prior sync_jobs run is still resuming, nothing happened this call.
     await supabase.from('integrations').update({
-      ...(result.cancelled || result.blocked ? {} : { last_sync: new Date().toISOString() }),
+      ...(nextLastSync(runStartedAt, result) ? { last_sync: nextLastSync(runStartedAt, result) } : {}),
       sync_count:       (integration.sync_count || 0) + result.added,
       status:           'connected',
       error_message:    null,
@@ -694,15 +706,19 @@ exports.processSyncJob = async (req, res) => {
   const newErrors = job.errors + batchRes.errors;
   const done      = newCursor >= job.total_files;
 
-  await supabase.from('sync_jobs').update({
+  // Guarded on status='running': if the user cancelled while this batch ran,
+  // the cancel wins — the progress write must not flip the job back to running.
+  const { data: progressed } = await supabase.from('sync_jobs').update({
     cursor: newCursor, added: newAdded, dupes: newDupes, errors: newErrors,
     status: done ? 'done' : 'running',
     updated_at: new Date().toISOString(),
-  }).eq('id', job.id);
+  }).eq('id', job.id).eq('user_id', job.user_id).eq('status', 'running').select('id');
+  const wasCancelled = Array.isArray(progressed) && progressed.length === 0;
 
-  if (done) {
+  if (done && !wasCancelled) {
     await supabase.from('integrations').update({
-      last_sync:     new Date().toISOString(),
+      // Failed (still-retryable) files hold the cursor, same as a direct run.
+      ...(nextLastSync(job.created_at || new Date(), jobCursorResult(job, newErrors)) ? { last_sync: nextLastSync(job.created_at || new Date(), jobCursorResult(job, newErrors)) } : {}),
       sync_count:    (integration.sync_count || 0) + newAdded,
       status:        'connected',
       error_message: null,
@@ -710,5 +726,5 @@ exports.processSyncJob = async (req, res) => {
     }).eq('id', integration.id);
   }
 
-  res.json({ done, cursor: newCursor, totalFiles: job.total_files, added: newAdded, dupes: newDupes, errors: newErrors, filesAdded: batchRes.results });
+  res.json({ done: done || wasCancelled, cancelled: wasCancelled || undefined, cursor: newCursor, totalFiles: job.total_files, added: newAdded, dupes: newDupes, errors: newErrors, filesAdded: batchRes.results });
 };

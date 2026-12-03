@@ -1,14 +1,19 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { useT, useLayout, useLang } from "../contexts/AppContexts";
 import { FONT_UI as SANS, FONT_DISPLAY as DISPLAY, FONT_MONO as MONO } from "../theme";
+import { fmtAmount, isForeign } from "../utils/currency";
 import { fmt, MONTHS_SHORT } from "../utils/format";
 import { projectMonth } from "../utils/projection";
+import { toYMD } from "../utils/dates";
+import { isPayable, isCreditInv } from "../utils/invoice";
 import { ChevronRight } from "lucide-react";
 import {
   ComposedChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
 } from "recharts";
 
-const isUnpaid = (i) => i.status !== "Paid" && i.status !== "paid";
+// Payable = unpaid/overdue invoices; credit notes are never "due" (they have no
+// due date and are netted into outstanding separately).
+const isUnpaid = isPayable;
 const isPaid = (i) => i.status === "Paid" || i.status === "paid";
 const isOverdue = (i) => i.status === "Overdue" || i.status === "overdue";
 const isCredit = (i) => i.status === "Credit" || i.status === "credit";
@@ -134,7 +139,7 @@ function DashboardSkeleton({ isMobile }) {
   );
 }
 
-export default function DashboardView({ invoices, suppliers, loading, onPayAll, chartData, supplierNames, supplierColor, user, onMissingAlert, onAnomalyAlert, missingSuppliers, anomalyMap, onViewMonth, onNavigateFiltered }) {
+export default function DashboardView({ invoices: allInvoices, suppliers, loading, onPayAll, chartData, supplierNames, supplierColor, user, onMissingAlert, onAnomalyAlert, missingSuppliers, anomalyMap, onViewMonth, onNavigateFiltered }) {
   const T = useT();
   const { t, lang } = useLang();
   const { isMobile, isTablet } = useLayout();
@@ -147,12 +152,17 @@ export default function DashboardView({ invoices, suppliers, loading, onPayAll, 
   const greeting = hour < 12 ? t("greeting_morning") : hour < 17 ? t("greeting_afternoon") : hour < 21 ? t("greeting_evening") : t("greeting_night");
   const firstName = user?.user_metadata?.full_name?.split(" ")[0] || user?.email?.split("@")[0] || "";
 
+  // Dashboard figures are in ₪: foreign-currency invoices are listed in the
+  // Invoices view in their own currency but not summed here as shekels.
+  const invoices = useMemo(() => (allInvoices || []).filter(i => !isForeign(i)), [allInvoices]);
+
   const stats = useMemo(() => {
     const in30 = new Date(now); in30.setDate(in30.getDate() + 30);
-    const in30Str = in30.toISOString().slice(0, 10);
-    const todayStr = now.toISOString().slice(0, 10);
+    const in30Str = toYMD(in30);
+    const todayStr = toYMD(now);
 
-    const outstanding = invoices.filter(isUnpaid).reduce((s, i) => s + Number(i.amount), 0);
+    // Net of credit notes: a credit reduces what is owed to that supplier.
+    const outstanding = invoices.filter(i => isUnpaid(i) || isCreditInv(i)).reduce((s, i) => s + Number(i.amount), 0);
     const overdueInvs = invoices.filter(isOverdue);
     const due30Invs = invoices.filter(i => isUnpaid(i) && i.dueDate && i.dueDate >= todayStr && i.dueDate <= in30Str);
     const paidThisMonth = invoices.filter(i => isPaid(i) && (i.invoice_date || i.invoiceDate || "").startsWith(currentYM)).reduce((s, i) => s + Number(i.amount), 0);
@@ -174,7 +184,7 @@ export default function DashboardView({ invoices, suppliers, loading, onPayAll, 
 
     // Due this week
     const in7 = new Date(now); in7.setDate(in7.getDate() + 7);
-    const in7Str = in7.toISOString().slice(0, 10);
+    const in7Str = toYMD(in7);
     const dueThisWeek = invoices
       .filter(i => i.dueDate && ((isUnpaid(i) && i.dueDate <= in7Str) || (isPaid(i) && i.dueDate >= todayStr && i.dueDate <= in7Str)))
       .sort((a, b) => (a.dueDate || "").localeCompare(b.dueDate || ""))
@@ -480,7 +490,7 @@ export default function DashboardView({ invoices, suppliers, loading, onPayAll, 
                   {prettyTerms && <> · {prettyTerms}</>}
                 </div>
               </div>
-              <span className="num" style={{ fontSize: 13, color: T.t1 }}>{fmt(inv.amount)}</span>
+              <span className="num" style={{ fontSize: 13, color: T.t1 }}>{fmtAmount(inv, fmt)}</span>
               <span className={`pill ${isOverdue(inv) ? "pill-overdue" : isCredit(inv) ? "pill-credit" : isPaid(inv) ? "pill-paid" : "pill-pending"}`}>
                 <i aria-hidden="true" />{isOverdue(inv) ? t("inv_overdue") : isCredit(inv) ? t("inv_credit") : isPaid(inv) ? t("inv_paid") : t("inv_unpaid")}
               </span>

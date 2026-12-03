@@ -7,6 +7,8 @@ import { resolveAttachmentSafe } from "../utils/uploadAttachment";
 // `t` is passed in from App.jsx rather than read via useLang(), because this hook
 // is called from App() itself — a component that renders LangCtx.Provider but is
 // not a descendant of it, so useContext(LangCtx) here would see the default value.
+import { normalizeCurrency } from "../utils/currency";
+
 export function useUpload({ invoices, addInvoice, getSupplier, refreshPlan, onNotify, t }) {
   const [extracting, setExtracting] = useState(false);
   const [extractMsg, setExtractMsg] = useState(null);
@@ -21,14 +23,15 @@ export function useUpload({ invoices, addInvoice, getSupplier, refreshPlan, onNo
     setExtractMsg({ text: t("upload_processing", { n: files.length }), ok: null });
     try {
       const { processPdf, fileToBase64, extractInvoice, translateSupplierName } = await import("../utils/image");
-      const { findDuplicates, isLatinOnly } = await import("../utils/invoice");
-      const { calcDueDate, correctSwappedDate } = await import("../utils/dates");
+      const { findLaterDuplicates, isLatinOnly } = await import("../utils/invoice");
+      const { calcDueDate, correctSwappedDate, toYMD } = await import("../utils/dates");
       const { STATUS } = await import("../constants");
       const { data: { session } } = await supabase.auth.getSession();
 
-      const existingNames = new Set(invoices.map(i => i.source_file).filter(Boolean).map(n => n.toLowerCase()));
-      const [toExtract, fileSkipped] = files.reduce(([ok, skip], f) =>
-        existingNames.has(f.name.toLowerCase()) ? [ok, [...skip, f]] : [[...ok, f], skip], [[], []]);
+      // No filename pre-filter: a different invoice that happens to share a name
+      // with an earlier upload ("invoice.pdf", "חשבונית.pdf") was silently
+      // skipped. Re-uploads are caught by content dedup (findLaterDuplicates).
+      const toExtract = files, fileSkipped = [];
 
       const imageResults = await Promise.allSettled(
         toExtract.map(f => f.type === "application/pdf" ? processPdf(f) : fileToBase64(f).then(img => [img]))
@@ -62,17 +65,18 @@ export function useUpload({ invoices, addInvoice, getSupplier, refreshPlan, onNo
           invoice_no: ex.invoiceNo || "",
           invoice_date: invoiceDate,
           amount: isCredit ? -rawAmount : rawAmount,
-          due_date: isCredit ? "" : (due ? due.toISOString().split("T")[0] : ""),
+          due_date: isCredit ? "" : (due ? toYMD(due) : ""),
           status: isCredit ? STATUS.CREDIT : STATUS.UNPAID,
           invoice_type: isCredit ? "credit" : "invoice",
           notes: "",
           source_file: file.name,
+          ...(normalizeCurrency(ex.currency) ? { currency: normalizeCurrency(ex.currency) } : {}),
         }});
       }));
       const withTempIds = candidates.map((c, i) => ({ ...c.candidate, id: `__new_${i}`, invoiceNo: c.candidate.invoice_no, invoiceDate: c.candidate.invoice_date }));
-      const dupeSet = findDuplicates([...invoices, ...withTempIds]);
+      const dupeSet = findLaterDuplicates([...invoices, ...withTempIds]);
       const toAdd = candidates.filter((_, i) => !dupeSet.has(`__new_${i}`));
-      const contentDupes = candidates.length - toAdd.length;
+      let contentDupes = candidates.length - toAdd.length;
 
       let added = 0, attachmentIssues = 0;
       await Promise.allSettled(toAdd.map(async ({ file, candidate }) => {
@@ -81,7 +85,12 @@ export function useUpload({ invoices, addInvoice, getSupplier, refreshPlan, onNo
           if (attachment.attachment_status === "missing") attachmentIssues++;
           await addInvoice({ ...candidate, ...attachment });
           added++;
-        } catch (err) { errors.push(`${file.name}: ${err.message}`); }
+        } catch (err) {
+          // 23505 = the DB's duplicate guard (migration 024) caught a copy the
+          // list check missed (e.g. a concurrent sync) — report as "already exists".
+          if (err?.code === "23505") contentDupes++;
+          else errors.push(`${file.name}: ${err.message}`);
+        }
         setUploadProgress(p => ({ ...p, done: p.done + 1 }));
       }));
 

@@ -1,3 +1,5 @@
+import { canonInvoiceNo, supplierKey, sameInvoiceByNumber } from "./invoiceKey.js";
+import { isForeign } from "./currency.js";
 // True when the string has Latin letters and no Hebrew characters — used to trigger
 // the translation fallback before supplier matching.
 export const isLatinOnly = s =>
@@ -162,21 +164,74 @@ export const getAmountAnomaly = (invoice, allInvoices) => {
 };
 
 // Canonical form: NFC, lowercase, all quote variants → ASCII "
-const normSup = s => s?.toLowerCase().replace(/[.,\s]+$/, '').trim() || '';
 const norm    = s => s?.normalize('NFC').toLowerCase().trim().replace(/[״"""]/g, '"') ?? '';
 
+// Two invoices are duplicates when they share a supplier and:
+//  - their invoice numbers match after canonicalisation (sameInvoiceNo — catches
+//    RTL-reordered "266000658SI" vs "SI266000658"), or
+//  - amount + invoice date match AND at least one of them has no invoice number.
+// Two different non-empty invoice numbers are never a duplicate — that was a
+// false positive (two same-day deliveries for the same amount).
+// Same supplier = same grouping name (the matched saved supplier, see
+// supplierGroupName / useInvoiceData), so OCR spelling variants of one supplier
+// are still compared. New manual uploads already carry the matched name.
+const dupeSupplierKey = inv => supplierKey(inv.supplierGroup || inv.supplier);
+
+const isDupePair = (a, b) => {
+  if (dupeSupplierKey(a) !== dupeSupplierKey(b)) return false;
+  const aNo = canonInvoiceNo(a.invoiceNo), bNo = canonInvoiceNo(b.invoiceNo);
+  // A canonical-only match ("1-2" vs "2-1") also needs the same amount — the
+  // raw numbers differ, so it could be two different invoices.
+  if (aNo && bNo) return sameInvoiceByNumber(a.invoiceNo, b.invoiceNo, a.amount, b.amount);
+  // The weak amount+date fallback only within the exact same supplier name —
+  // the grouping name can come from a loose substring/word match and would
+  // otherwise pair two different companies.
+  if (supplierKey(a.supplier) !== supplierKey(b.supplier)) return false;
+  return Number(a.amount) === Number(b.amount) && (a.invoiceDate || '') === (b.invoiceDate || '');
+};
+
+// Buckets by supplier so comparisons stay within one supplier's invoices
+// instead of O(n²) over the whole account.
+const bySupplier = invoices => {
+  const m = new Map();
+  for (const inv of invoices) {
+    const k = dupeSupplierKey(inv);
+    if (!m.has(k)) m.set(k, []);
+    m.get(k).push(inv);
+  }
+  return m;
+};
+
+// Every invoice that has a duplicate anywhere in the list (both sides flagged).
 export const findDuplicates = invoices => {
   const dupeIds = new Set();
-  for (let i = 0; i < invoices.length; i++) {
-    for (let j = i + 1; j < invoices.length; j++) {
-      const a = invoices[i], b = invoices[j];
-      const sameSup    = normSup(a.supplier) === normSup(b.supplier);
-      const exactMatch = sameSup && a.invoiceNo && b.invoiceNo && a.invoiceNo.trim() === b.invoiceNo.trim();
-      const fuzzyMatch = sameSup && Number(a.amount) === Number(b.amount) && a.invoiceDate === b.invoiceDate;
-      if (exactMatch || fuzzyMatch) { dupeIds.add(a.id); dupeIds.add(b.id); }
-    }
+  for (const group of bySupplier(invoices).values()) {
+    for (let i = 0; i < group.length; i++)
+      for (let j = i + 1; j < group.length; j++)
+        if (isDupePair(group[i], group[j])) { dupeIds.add(group[i].id); dupeIds.add(group[j].id); }
   }
   return dupeIds;
+};
+
+// Only the LATER copy of each duplicate (list order). Used by manual upload so
+// that two new uploads which duplicate each other keep one copy instead of
+// dropping both.
+export const findLaterDuplicates = invoices => {
+  const later = new Set();
+  for (const group of bySupplier(invoices).values()) {
+    for (let j = 1; j < group.length; j++)
+      for (let i = 0; i < j; i++)
+        if (!later.has(group[i].id) && isDupePair(group[i], group[j])) { later.add(group[j].id); break; }
+  }
+  return later;
+};
+
+// Name an invoice is grouped and charted under: the saved supplier it matches
+// (pass the already-matched supplier, or the list to match against), else its
+// raw OCR name.
+export const supplierGroupName = (name, supOrList) => {
+  const sup = Array.isArray(supOrList) ? matchSupplier(name, supOrList) : supOrList;
+  return sup?.name || name;
 };
 
 export const matchSupplier = (name, suppliers) => {
@@ -232,3 +287,43 @@ export const statusStyle = s =>
   s === "Overdue" ? { bg:"#2d0a0a", color:"#f87171", dot:"#ef4444" } :
   s === "Credit"  ? { bg:"#0e3a3a", color:"#2dd4bf", dot:"#14b8a6" } :
                     { bg:"#0b1628", color:"#06b6d4", dot:"#818cf8" };
+
+// ─── Payable / credit predicates (shared by Invoices, Dashboard, App) ──────────
+// A credit note (חשבונית זיכוי) is never "paid" or "due" — it offsets other
+// invoices. Before these helpers, "unpaid" meant "not Paid", so credits were
+// swept into Pay Group / Select all / Pay-All and overwritten to Paid.
+export const isCreditInv = inv => {
+  const s = String(inv?.status || '').toLowerCase();
+  return s === 'credit' || inv?.invoice_type === 'credit' || inv?.invoiceType === 'credit';
+};
+export const isPaidInv = inv => !isCreditInv(inv) && String(inv?.status || '').toLowerCase() === 'paid';
+export const isPayable = inv => !isCreditInv(inv) && !isPaidInv(inv);
+
+// Sum in ₪. Foreign-currency invoices (invoices.currency set, not ILS) are left
+// out — adding $1,000 as ₪1,000 overstated every total.
+export const sumAmount = list => list.reduce((s, i) => s + (isForeign(i) ? 0 : (Number(i.amount) || 0)), 0);
+
+// Month bucket for the grouped view. cycleDate is the computed terms date
+// (kept for credits so a credit sits in the same payment cycle as the invoices
+// it offsets); invoices with no due date fall back to their issue date instead
+// of disappearing from every month.
+// Month an invoice is listed under (YYYY-MM). An invoice with no date, or a
+// date that isn't ISO (OCR "15/10/2026" sliced to "15/10/2"), used to get a
+// key no month pill matched — it vanished from the grouped view. Those go to
+// the NO_DATE_MONTH bucket instead (sorts after every real month).
+export const NO_DATE_MONTH = 'none';
+export const monthKey = inv => {
+  const ym = String(inv?.cycleDate || inv?.dueDate || inv?.invoiceDate || '').slice(0, 7);
+  return /^\d{4}-(0[1-9]|1[0-2])$/.test(ym) ? ym : NO_DATE_MONTH;
+};
+
+// Totals for a set of invoices. paid + outstanding + overdue === billed;
+// credits are reported separately (negative) and netted in `net`.
+export const invoiceTotals = list => {
+  const billed      = sumAmount(list.filter(i => !isCreditInv(i)));
+  const paid        = sumAmount(list.filter(isPaidInv));
+  const overdue     = sumAmount(list.filter(i => isPayable(i) && String(i.status).toLowerCase() === 'overdue'));
+  const outstanding = sumAmount(list.filter(i => isPayable(i) && String(i.status).toLowerCase() !== 'overdue'));
+  const credits     = sumAmount(list.filter(isCreditInv));
+  return { billed, paid, outstanding, overdue, credits, owed: outstanding + overdue, net: outstanding + overdue + credits };
+};

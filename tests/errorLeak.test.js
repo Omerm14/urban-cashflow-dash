@@ -68,7 +68,7 @@ describe('gc.js runGc', () => {
 
 describe('cron.js runSync', () => {
   it('returns a generic error and logs the real one when the integrations query fails', async () => {
-    mockSupabase({ from: () => ({ select: () => ({ eq: () => ({ eq: () => Promise.resolve({ data: null, error: { message: LEAK } }) }) }) }) });
+    mockSupabase({ from: () => ({ select: () => ({ eq: () => ({ in: () => Promise.resolve({ data: null, error: { message: LEAK } }) }) }) }) });
     const cron = freshRequire('../server/routes/cron.js');
 
     const res = makeRes();
@@ -121,7 +121,7 @@ describe('account.js deleteAccount', () => {
     mockSupabase({
       from: () => ({
         delete: () => ({ eq: () => Promise.resolve({ data: null, error: null }) }),
-        select: () => ({ eq: () => ({ not: () => Promise.resolve({ data: [], error: null }) }) }),
+        select: () => ({ eq: () => ({ not: () => ({ order: () => ({ range: () => Promise.resolve({ data: [], error: null }) }) }) }) }),
       }),
       auth: { admin: { deleteUser: () => Promise.resolve({ error: { message: LEAK } }) } },
     });
