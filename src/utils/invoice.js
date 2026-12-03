@@ -1,4 +1,4 @@
-import { canonInvoiceNo, supplierKey, sameInvoiceByNumber } from "./invoiceKey.js";
+import { canonInvoiceNo, supplierKey, sameInvoiceByNumber, deliveryNotePair } from "./invoiceKey.js";
 import { isForeign } from "./currency.js";
 // True when the string has Latin letters and no Hebrew characters — used to trigger
 // the translation fallback before supplier matching.
@@ -169,7 +169,10 @@ const norm    = s => s?.normalize('NFC').toLowerCase().trim().replace(/[״"""]+/
 // Two invoices are duplicates when they share a supplier and:
 //  - their invoice numbers match after canonicalisation (sameInvoiceNo — catches
 //    RTL-reordered "266000658SI" vs "SI266000658"), or
-//  - amount + invoice date match AND at least one of them has no invoice number.
+//  - amount + invoice date match AND at least one of them has no invoice number, or
+//  - (flagging only, findDuplicates) one is the delivery note (SH…) for the
+//    other: same amount, dates ≤31 days apart. Manual upload never drops a
+//    document for this — both are real documents, the user picks.
 // Two different non-empty invoice numbers are never a duplicate — that was a
 // false positive (two same-day deliveries for the same amount).
 // Same supplier = same grouping name (the matched saved supplier, see
@@ -190,6 +193,9 @@ const isDupePair = (a, b) => {
   return Number(a.amount) === Number(b.amount) && (a.invoiceDate || '') === (b.invoiceDate || '');
 };
 
+const isDeliveryPair = (a, b) =>
+  deliveryNotePair(a.invoiceNo, b.invoiceNo, a.amount, b.amount, a.invoiceDate, b.invoiceDate);
+
 // Buckets by supplier so comparisons stay within one supplier's invoices
 // instead of O(n²) over the whole account.
 const bySupplier = invoices => {
@@ -208,7 +214,7 @@ export const findDuplicates = invoices => {
   for (const group of bySupplier(invoices).values()) {
     for (let i = 0; i < group.length; i++)
       for (let j = i + 1; j < group.length; j++)
-        if (isDupePair(group[i], group[j])) { dupeIds.add(group[i].id); dupeIds.add(group[j].id); }
+        if (isDupePair(group[i], group[j]) || isDeliveryPair(group[i], group[j])) { dupeIds.add(group[i].id); dupeIds.add(group[j].id); }
   }
   return dupeIds;
 };

@@ -398,6 +398,7 @@ const en = {
   dedupe_review_hide: "Hide",
   dedupe_review_diff_amount: "Same number, different amount",
   dedupe_review_no_number: "No invoice number — same amount and date",
+  dedupe_review_delivery_note: "Delivery note + its invoice — same amount",
   dedupe_review_confirm: "Hide {n} copies",
   dedupe_review_cancel: "Cancel",
   dedupe_review_empty: "Nothing to resolve.",

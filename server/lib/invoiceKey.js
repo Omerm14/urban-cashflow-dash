@@ -63,4 +63,27 @@ const sameInvoiceByNumber = (aNo, bNo, aAmount, bAmount) =>
   Boolean(canonInvoiceNo(aNo)) && sameInvoiceNo(aNo, bNo) &&
   (rawInvoiceNo(aNo) === rawInvoiceNo(bNo) || Number(aAmount) === Number(bAmount));
 
-module.exports = { canonInvoiceNo, runsKey, sameInvoiceNo, supplierKey, rawInvoiceNo, sameInvoiceByNumber };
+// Delivery note (תעודת משלוח) + the tax invoice for the same goods: suppliers
+// send both, often scanned together, and each has its own number (SH26008764
+// vs SI266004016), so number matching never pairs them and the amount is
+// counted twice. A delivery-note number is one whose only letters are SH, DN
+// or תמ (any order — RTL may reverse them).
+const DELIVERY_LETTERS = new Set(['HS', 'DN', '\u05DE\u05EA']);
+const isDeliveryNoteNo = raw => {
+  const p = parts(raw);
+  return Boolean(p && p.digitRuns.length && DELIVERY_LETTERS.has(p.letters));
+};
+
+// A delivery note and an invoice of the same supplier with the same amount,
+// dated within DELIVERY_WINDOW_DAYS of each other (or either date missing).
+const DELIVERY_WINDOW_DAYS = 31;
+const dayMs = d => { const t = Date.parse(d); return Number.isNaN(t) ? null : t; };
+const deliveryNotePair = (aNo, bNo, aAmount, bAmount, aDate, bDate) => {
+  if (!canonInvoiceNo(aNo) || !canonInvoiceNo(bNo)) return false;
+  if (isDeliveryNoteNo(aNo) === isDeliveryNoteNo(bNo)) return false;
+  if (Number(aAmount) !== Number(bAmount)) return false;
+  const a = dayMs(aDate), b = dayMs(bDate);
+  return a == null || b == null || Math.abs(a - b) <= DELIVERY_WINDOW_DAYS * 86400000;
+};
+
+module.exports = { canonInvoiceNo, runsKey, sameInvoiceNo, supplierKey, rawInvoiceNo, sameInvoiceByNumber, isDeliveryNoteNo, deliveryNotePair };
