@@ -9,21 +9,25 @@
 //            "SI266000658" vs "266000658SI"), same amount, same type. Safe to
 //            apply without asking the user.
 //  - review: the user confirms first. Same number but a different amount, or no
-//            number on one side and the same exact supplier name + amount + date.
+//            number on one side and the same exact supplier name + amount + date,
+//            or a delivery note (SH…) and the invoice for it (deliveryNotePair).
 //
 // Same supplier = same saved supplier the names match (OCR spells one supplier
 // several ways), else the same normalised raw name — mirrors the client's
 // supplierGroup. The weak no-number rule uses the raw name only.
-const { canonInvoiceNo, supplierKey, sameInvoiceByNumber } = require('./invoiceKey');
+const { canonInvoiceNo, supplierKey, sameInvoiceByNumber, isDeliveryNoteNo, deliveryNotePair } = require('./invoiceKey');
 const { matchSupplier } = require('./supplierMatch');
 
 const isPaid = r => String(r.status || '').toLowerCase() === 'paid';
 const isCredit = r => r.invoice_type === 'credit' || String(r.status || '').toLowerCase() === 'credit';
 
-// Keep-rule: a Paid copy (the user already acted on it) → a copy with the
-// original file → the oldest → lowest id (stable).
+// Keep-rule: a Paid copy (the user already acted on it) → the tax invoice over
+// its delivery note → a copy with the original file → the oldest → lowest id
+// (stable).
+const isDelivery = r => isDeliveryNoteNo(r.invoice_no);
 const keepRank = (a, b) =>
   (isPaid(b) - isPaid(a)) ||
+  (isDelivery(a) - isDelivery(b)) ||
   (Boolean(b.attachment_path) - Boolean(a.attachment_path)) ||
   String(a.created_at || '').localeCompare(String(b.created_at || '')) ||
   String(a.id).localeCompare(String(b.id));
@@ -36,7 +40,8 @@ const autoPair = (a, b) =>
 const reviewPair = (a, b) => {
   if (isCredit(a) !== isCredit(b)) return false;
   const aNo = canonInvoiceNo(a.invoice_no), bNo = canonInvoiceNo(b.invoice_no);
-  if (aNo && bNo) return sameInvoiceByNumber(a.invoice_no, b.invoice_no, a.amount, b.amount);
+  if (aNo && bNo) return sameInvoiceByNumber(a.invoice_no, b.invoice_no, a.amount, b.amount) ||
+    deliveryNotePair(a.invoice_no, b.invoice_no, a.amount, b.amount, a.invoice_date, b.invoice_date);
   if (supplierKey(a.supplier) !== supplierKey(b.supplier)) return false;
   return Number(a.amount) === Number(b.amount) && (a.invoice_date || '') === (b.invoice_date || '');
 };
@@ -62,6 +67,8 @@ const toGroup = (tier, rows) => {
   const [keep, ...rest] = sorted;
   return {
     tier,
+    // Why the review tier paired them — the modal labels the group with it.
+    reason: rows.some(isDelivery) && rows.some(r => !isDelivery(r)) ? 'delivery_note' : undefined,
     keep: keep.id,
     hide: rest.map(r => r.id),
     supplier: keep.supplier,

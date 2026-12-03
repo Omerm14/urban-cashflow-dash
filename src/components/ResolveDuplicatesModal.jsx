@@ -28,6 +28,7 @@ export default function ResolveDuplicatesModal({ onPreview, onResolve, onClose, 
     catch { onError?.(); setBusy(false); }
   };
   const reason = g => g.tier === "auto" ? null
+    : g.reason === "delivery_note" ? t("dedupe_review_delivery_note")
     : g.copies.every(c => c.invoice_no) ? t("dedupe_review_diff_amount") : t("dedupe_review_no_number");
 
   return (

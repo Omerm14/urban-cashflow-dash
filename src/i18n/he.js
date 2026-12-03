@@ -158,6 +158,7 @@ const he = {
   dedupe_review_hide: "מוסתרת",
   dedupe_review_diff_amount: "אותו מספר, סכום שונה",
   dedupe_review_no_number: "ללא מספר חשבונית — אותו סכום ותאריך",
+  dedupe_review_delivery_note: "תעודת משלוח + החשבונית שלה — אותו סכום",
   dedupe_review_confirm: "הסתרת {n} עותקים",
   dedupe_review_cancel: "ביטול",
   dedupe_review_empty: "אין מה לטפל.",
