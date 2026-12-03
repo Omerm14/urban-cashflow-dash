@@ -7,6 +7,7 @@ const { mergeTokenUpdate } = require('../lib/mergeTokenUpdate');
 const { isDriveId } = require('../lib/validate');
 const { supplierKey, sameInvoiceByNumber } = require('../lib/invoiceKey');
 const { insertSyncJob } = require('../lib/syncJobInsert');
+const { normalizeCurrency } = require('../lib/currency');
 const { advanceBackfill, gmailBeforeTerm, driveBeforeCond, jobMetaFor } = require('../lib/listingBackfill');
 
 // ─── Date / due-date helpers (mirror of src/utils/dates.js) ─────────────────
@@ -165,6 +166,20 @@ exports.isUniqueViolation = isUniqueViolation;
 const SUPPORTED_MEDIA = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/gif', 'image/webp']);
 exports.SUPPORTED_MEDIA = SUPPORTED_MEDIA;
 
+// Inserts an invoice row. If invoices.currency doesn't exist yet (code
+// deployed before migration 023), the row is saved without it and the
+// currency is kept in notes instead of losing the invoice.
+const insertInvoiceRow = async row => {
+  const ins = r => supabase.from('invoices').insert(r).select().single();
+  let res = await ins(row);
+  if (res.error && row.currency && /currency/i.test(res.error.message || '')) {
+    const { currency, ...rest } = row;
+    res = await ins({ ...rest, notes: [rest.notes, `Currency: ${currency}`].filter(Boolean).join(' ') });
+  }
+  return res;
+};
+exports.insertInvoiceRow = insertInvoiceRow;
+
 // Returns { saved, skipped } — ALWAYS this shape, including on failure: every
 // caller destructures it, and the old `return []` on OCR failure threw a
 // TypeError in syncGoogleDrive that aborted the whole sync, on every run.
@@ -258,6 +273,9 @@ const processFile = async (buffer, filename, mediaType, userId, suppliers, integ
       sync_source_meta: { ...syncMeta, filename: pageLabel },
       sync_timestamp:   new Date().toISOString(),
     };
+    // Foreign-currency invoices keep their currency so ₪ totals skip them.
+    const currency = normalizeCurrency(extracted.currency);
+    if (currency) candidate.currency = currency;
 
     // Check DB with fuzzy matching; check same-PDF batch strictly (exact invoice_no) when
     // invoice_no is present so recurring invoices with same supplier/amount aren't skipped.
@@ -286,10 +304,7 @@ const processFile = async (buffer, filename, mediaType, userId, suppliers, integ
     // Insert the row first (status 'pending' until the file is confirmed stored),
     // so a storage failure leaves a flagged, repairable row rather than an
     // orphaned blob or a silent loss.
-    const { data, error } = await supabase
-      .from('invoices')
-      .insert({ ...candidate, file_hash: fileHash, attachment_status: 'pending' })
-      .select().single();
+    const { data, error } = await insertInvoiceRow({ ...candidate, file_hash: fileHash, attachment_status: 'pending' });
     if (error) {
       // invoices_dedup_key (migration 005) caught a duplicate that slipped past
       // the app-level checks (e.g. a concurrent sync). That is a skip, not a failure.
@@ -1141,6 +1156,8 @@ exports.syncGreenInvoice = async (integration, userId) => {
       // 'present', which claimed an attachment that doesn't exist.
       attachment_status: 'missing',
     };
+    const giCurrency = normalizeCurrency(doc.currency);
+    if (giCurrency) candidate.currency = giCurrency;
 
     const dbMatches = await findDuplicateCandidates(userId, candidate);
     const dbMatch = classifyDuplicateMatch(candidate, dbMatches);
@@ -1154,7 +1171,7 @@ exports.syncGreenInvoice = async (integration, userId) => {
       candidate.notes += ' — Possible duplicate: same supplier, amount, and date as an existing invoice, but no invoice number to confirm. Please review.';
       logSyncEvent(integration.id, userId, 'possible_duplicate_imported', { source_file: candidate.source_file });
     }
-    const { data, error } = await supabase.from('invoices').insert(candidate).select().single();
+    const { data, error } = await insertInvoiceRow(candidate);
     if (!error && data) {
       logSyncEvent(integration.id, userId, 'saved', { source_file: candidate.source_file, invoice_id: data.id });
       added++;

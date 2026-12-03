@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { useT, useLang } from "../contexts/AppContexts";
 import { FONT_UI as SANS, FONT_MONO as MONO } from "../theme";
 import { fmt } from "../utils/format";
+import { fmtAmount } from "../utils/currency";
 
 // onOpenCustomer(customerId, ym?) opens Collections at that month with the customer's panel.
 export default function SearchOverlay({ invoices, suppliers, customers = [], receivables = [], onNavigate, onOpenCustomer, onClose }) {
@@ -81,7 +82,7 @@ export default function SearchOverlay({ invoices, suppliers, customers = [], rec
               <ResultItem key={inv.id}
                 icon={inv.supplier?.charAt(0) || "?"}
                 title={inv.supplier}
-                sub={`${inv.invoiceNo || ""} · ${fmt(inv.amount)} · ${inv.status || ""}`}
+                sub={`${inv.invoiceNo || ""} · ${fmtAmount(inv, fmt)} · ${inv.status || ""}`}
                 onClick={() => { onNavigate("invoices", (inv.dueDate || inv.invoice_date || "").slice(0, 7), inv.id); onClose(); }}
               />
             ))}

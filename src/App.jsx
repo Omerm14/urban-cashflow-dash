@@ -26,6 +26,7 @@ import AttachmentPreviewModal from "./components/AttachmentPreviewModal";
 import IntegrationsPage from "./components/IntegrationsPage";
 import UsageBanner from "./components/UsageBanner";
 import DedupeBanner from "./components/DedupeBanner";
+import { isForeign } from "./utils/currency";
 import AdminPage from "./pages/AdminPage";
 import { MissingSuppliersModal, AnomalyModal } from "./components/AlertModals";
 
@@ -195,7 +196,7 @@ export default function App() {
   const chartData = useMemo(() => {
     const map = {};
     invoices.forEach(inv => {
-      if (!inv.dueDate) return;
+      if (!inv.dueDate || isForeign(inv)) return;   // chart is in ₪
       // dueDate is "YYYY-MM-DD" — slice instead of constructing a Date per invoice
       const year = Number(inv.dueDate.slice(0, 4));
       const mon = Number(inv.dueDate.slice(5, 7)) - 1;

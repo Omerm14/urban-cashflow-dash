@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { useT, useLayout, useLang } from "../contexts/AppContexts";
 import { FONT_UI as SANS, FONT_DISPLAY as DISPLAY, FONT_MONO as MONO } from "../theme";
+import { fmtAmount, isForeign } from "../utils/currency";
 import { fmt, MONTHS_SHORT } from "../utils/format";
 import { projectMonth } from "../utils/projection";
 import { toYMD } from "../utils/dates";
@@ -138,7 +139,7 @@ function DashboardSkeleton({ isMobile }) {
   );
 }
 
-export default function DashboardView({ invoices, suppliers, loading, onPayAll, chartData, supplierNames, supplierColor, user, onMissingAlert, onAnomalyAlert, missingSuppliers, anomalyMap, onViewMonth, onNavigateFiltered }) {
+export default function DashboardView({ invoices: allInvoices, suppliers, loading, onPayAll, chartData, supplierNames, supplierColor, user, onMissingAlert, onAnomalyAlert, missingSuppliers, anomalyMap, onViewMonth, onNavigateFiltered }) {
   const T = useT();
   const { t, lang } = useLang();
   const { isMobile, isTablet } = useLayout();
@@ -150,6 +151,10 @@ export default function DashboardView({ invoices, suppliers, loading, onPayAll, 
   const hour = now.getHours();
   const greeting = hour < 12 ? t("greeting_morning") : hour < 17 ? t("greeting_afternoon") : hour < 21 ? t("greeting_evening") : t("greeting_night");
   const firstName = user?.user_metadata?.full_name?.split(" ")[0] || user?.email?.split("@")[0] || "";
+
+  // Dashboard figures are in ₪: foreign-currency invoices are listed in the
+  // Invoices view in their own currency but not summed here as shekels.
+  const invoices = useMemo(() => (allInvoices || []).filter(i => !isForeign(i)), [allInvoices]);
 
   const stats = useMemo(() => {
     const in30 = new Date(now); in30.setDate(in30.getDate() + 30);
@@ -485,7 +490,7 @@ export default function DashboardView({ invoices, suppliers, loading, onPayAll, 
                   {prettyTerms && <> · {prettyTerms}</>}
                 </div>
               </div>
-              <span className="num" style={{ fontSize: 13, color: T.t1 }}>{fmt(inv.amount)}</span>
+              <span className="num" style={{ fontSize: 13, color: T.t1 }}>{fmtAmount(inv, fmt)}</span>
               <span className={`pill ${isOverdue(inv) ? "pill-overdue" : isCredit(inv) ? "pill-credit" : isPaid(inv) ? "pill-paid" : "pill-pending"}`}>
                 <i aria-hidden="true" />{isOverdue(inv) ? t("inv_overdue") : isCredit(inv) ? t("inv_credit") : isPaid(inv) ? t("inv_paid") : t("inv_unpaid")}
               </span>

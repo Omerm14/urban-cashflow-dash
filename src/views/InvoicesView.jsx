@@ -4,6 +4,7 @@ import { isRtlLang, pageScrollLeft } from "../utils/rtl";
 import { FONT_UI as SANS, FONT_DISPLAY as DISPLAY, FONT_MONO as MONO, chartPalette } from "../theme";
 import { fmt, fmtMonth, fmtDate, nextMonthYM, shiftMonthYM } from "../utils/format";
 import { downloadCSV } from "../utils/csv";
+import { fmtAmount, isForeign } from "../utils/currency";
 import StatusPill from "../components/StatusPill";
 import TermsPicker from "../components/TermsPicker";
 import ListSkeleton from "../components/ListSkeleton";
@@ -142,7 +143,7 @@ function SupplierGroup({ supplier, invoices, selectedIds, onToggleSelect, onTogg
                   <span style={{ fontFamily: SANS, fontSize: 9, color: T.t3 }}>{src ? src.label : "Manual"}</span>
                 </div>
               )}
-              <span className="num" style={{ fontWeight: 600, fontSize: 13, color: T.t1, textAlign: "center" }}>{fmt(inv.amount)}</span>
+              <span className="num" style={{ fontWeight: 600, fontSize: 13, color: T.t1, textAlign: "center" }}>{fmtAmount(inv, fmt)}</span>
               <div style={{ display: "flex", justifyContent: "center" }}><StatusPill status={inv.status} /></div>
               {!isMobile && <span className="num" style={{ fontSize: 11, color: T.t3, textAlign: "center" }}>{fmtDate(inv.invoiceDate)}</span>}
               {!isMobile && <span className="num" style={{ fontSize: 11, color: isOverdue ? T.red : T.t3, fontWeight: isOverdue ? 600 : 400, textAlign: "center" }}>{inv.dueDate ? fmtDate(inv.dueDate) : "—"}</span>}
@@ -253,6 +254,7 @@ function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, sele
   const outstandingAmount = mt.outstanding;
   const overdueAmount = mt.overdue;
   const creditAmount = mt.credits;
+  const foreignCount = monthInvoices.filter(isForeign).length;
   const prevAllPaid = useRef(false);
   useEffect(() => { if (allPaid && !prevAllPaid.current && monthInvoices.length > 0) onAllPaid(); prevAllPaid.current = allPaid; }, [allPaid]); // eslint-disable-line react-hooks/exhaustive-deps
   const groups = Object.entries(monthInvoices.reduce((acc, inv) => { const g = groupName(inv); (acc[g] = acc[g] || []).push(inv); return acc; }, {})).sort(([a], [b]) => a.localeCompare(b));
@@ -327,6 +329,9 @@ function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, sele
                   <span style={{ width: 6, height: 6, borderRadius: "50%", background: T.blue || T.accent, flexShrink: 0 }} aria-hidden="true" />
                   {t("inv_credits")}&nbsp;<span className="num" style={{ color: T.t1, fontWeight: 600 }}>{fmt(creditAmount)}</span>
                 </span>
+              )}
+              {foreignCount > 0 && (
+                <span style={{ fontFamily: SANS, fontSize: 11.5, color: T.t3, whiteSpace: "nowrap" }}>{t("inv_foreign_note", { n: foreignCount })}</span>
               )}
               {unpaid.length > 0 && <button onClick={() => onSelectAll(unpaid.map(i => i.id))} style={{ marginInlineStart: "auto", padding: "4px 9px", background: "transparent", border: `1px solid ${T.accentBdr}`, borderRadius: 5, color: T.accent, cursor: "pointer", fontFamily: SANS, fontSize: 12, fontWeight: 600, whiteSpace: "nowrap" }}>{t("inv_select_all")} ({unpaid.length})</button>}
             </div>
@@ -591,7 +596,7 @@ export default function InvoicesView({ invoices, loading, selectedMonth, onMonth
                   </div>
                   <div className="num" style={{ fontSize: 12, color: T.t2, textAlign: "center" }}>{fmtDate(inv.invoiceDate)}</div>
                   <div className="num" style={{ fontSize: 12, color: isOverdueRow ? T.red : T.t2, fontWeight: isOverdueRow ? 600 : 400, textAlign: "center" }}>{inv.dueDate ? fmtDate(inv.dueDate) : "—"}</div>
-                  <div className="num" style={{ fontSize: 14, fontWeight: 600, color: T.t1, textAlign: "end" }}>{fmt(inv.amount)}</div>
+                  <div className="num" style={{ fontSize: 14, fontWeight: 600, color: T.t1, textAlign: "end" }}>{fmtAmount(inv, fmt)}</div>
                   <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 1 }}>
                     <span style={{ fontSize: 13 }} aria-hidden="true">{srcInfo ? srcInfo.icon : "📤"}</span>
                     <span style={{ fontFamily: SANS, fontSize: 9, color: T.t3, fontWeight: 500 }}>{srcInfo ? srcInfo.label : "Manual"}</span>
@@ -664,7 +669,7 @@ export default function InvoicesView({ invoices, loading, selectedMonth, onMonth
                     <div style={{ fontFamily: SANS, fontWeight: 600, fontSize: 13, color: T.t1 }}>{inv.supplier}</div>
                     <div className="num" style={{ fontSize: 10, color: T.t3 }}>{inv.invoiceNo}</div>
                   </div>
-                  <span className="num" style={{ fontWeight: 500, fontSize: 13, color: T.t1 }}>{fmt(inv.amount)}</span>
+                  <span className="num" style={{ fontWeight: 500, fontSize: 13, color: T.t1 }}>{fmtAmount(inv, fmt)}</span>
                 </div>
               ))}
             </div>

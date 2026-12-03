@@ -4,6 +4,7 @@ import { calcDueDate, toYM, toYMD } from "../utils/dates";
 import { findDuplicates, matchSupplier, supplierGroupName, getMissingSuppliers, getSupplierMonthlyAnomalies } from "../utils/invoice";
 import { fetchAllRows } from "../utils/fetchAllRows";
 import { splitHiddenDuplicates, shouldAutoDedupe } from "../utils/dedupe";
+import { isForeign } from "../utils/currency";
 import { supabase } from "../lib/supabase";
 import { useAuth } from "../contexts/AuthContext";
 
@@ -47,7 +48,14 @@ export const useInvoiceData = () => {
 
   // Invoice CRUD
   const addInvoice = useCallback(async data => {
-    const { data: row, error } = await supabase.from('invoices').insert({ ...data, user_id: user.id }).select().single();
+    const ins = d => supabase.from('invoices').insert({ ...d, user_id: user.id }).select().single();
+    let { data: row, error } = await ins(data);
+    // invoices.currency arrives with migration 023 — before it, keep the
+    // invoice and note the currency rather than failing the upload.
+    if (error && data.currency && /currency/i.test(error.message || '')) {
+      const { currency, ...rest } = data;
+      ({ data: row, error } = await ins({ ...rest, notes: [rest.notes, `Currency: ${currency}`].filter(Boolean).join(' ') }));
+    }
     if (error) { console.error('addInvoice:', error.message); throw error; }
     setInvoices(p => [...p, row]);
     return row;
@@ -266,7 +274,7 @@ export const useInvoiceData = () => {
 
   const monthlyData = useMemo(() => {
     const map = {};
-    computed.filter(i => i.status !== STATUS.PAID && i.dueDate).forEach(inv => {
+    computed.filter(i => i.status !== STATUS.PAID && i.dueDate && !isForeign(i)).forEach(inv => {
       const ym = toYM(inv.dueDate);
       if (!map[ym]) map[ym] = {};
       const g = inv.supplierGroup || inv.supplier;
@@ -288,10 +296,12 @@ export const useInvoiceData = () => {
 
   const kpis = useMemo(() => {
     const nm = toYM(new Date(new Date().getFullYear(), new Date().getMonth() + 1, 1));
+    // ₪ totals: foreign-currency invoices are shown, but not summed as shekels.
+    const ils = computed.filter(i => !isForeign(i));
     return {
-      outstanding: computed.filter(i => i.status !== STATUS.PAID).reduce((s, i) => s + Number(i.amount), 0),
-      overdue:     computed.filter(i => i.status === STATUS.OVERDUE).reduce((s, i) => s + Number(i.amount), 0),
-      paid:        computed.filter(i => i.status === STATUS.PAID).reduce((s, i) => s + Number(i.amount), 0),
+      outstanding: ils.filter(i => i.status !== STATUS.PAID).reduce((s, i) => s + Number(i.amount), 0),
+      overdue:     ils.filter(i => i.status === STATUS.OVERDUE).reduce((s, i) => s + Number(i.amount), 0),
+      paid:        ils.filter(i => i.status === STATUS.PAID).reduce((s, i) => s + Number(i.amount), 0),
       nextMonth:   monthlyData.find(m => m.ym === nm)?.total || 0,
     };
   }, [computed, monthlyData]);

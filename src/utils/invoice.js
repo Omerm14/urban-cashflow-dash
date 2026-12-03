@@ -1,4 +1,5 @@
 import { canonInvoiceNo, supplierKey, sameInvoiceByNumber } from "./invoiceKey.js";
+import { isForeign } from "./currency.js";
 // True when the string has Latin letters and no Hebrew characters — used to trigger
 // the translation fallback before supplier matching.
 export const isLatinOnly = s =>
@@ -298,7 +299,9 @@ export const isCreditInv = inv => {
 export const isPaidInv = inv => !isCreditInv(inv) && String(inv?.status || '').toLowerCase() === 'paid';
 export const isPayable = inv => !isCreditInv(inv) && !isPaidInv(inv);
 
-export const sumAmount = list => list.reduce((s, i) => s + (Number(i.amount) || 0), 0);
+// Sum in ₪. Foreign-currency invoices (invoices.currency set, not ILS) are left
+// out — adding $1,000 as ₪1,000 overstated every total.
+export const sumAmount = list => list.reduce((s, i) => s + (isForeign(i) ? 0 : (Number(i.amount) || 0)), 0);
 
 // Month bucket for the grouped view. cycleDate is the computed terms date
 // (kept for credits so a credit sits in the same payment cycle as the invoices

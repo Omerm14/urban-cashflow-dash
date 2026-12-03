@@ -7,6 +7,8 @@ import { resolveAttachmentSafe } from "../utils/uploadAttachment";
 // `t` is passed in from App.jsx rather than read via useLang(), because this hook
 // is called from App() itself — a component that renders LangCtx.Provider but is
 // not a descendant of it, so useContext(LangCtx) here would see the default value.
+import { normalizeCurrency } from "../utils/currency";
+
 export function useUpload({ invoices, addInvoice, getSupplier, refreshPlan, onNotify, t }) {
   const [extracting, setExtracting] = useState(false);
   const [extractMsg, setExtractMsg] = useState(null);
@@ -68,6 +70,7 @@ export function useUpload({ invoices, addInvoice, getSupplier, refreshPlan, onNo
           invoice_type: isCredit ? "credit" : "invoice",
           notes: "",
           source_file: file.name,
+          ...(normalizeCurrency(ex.currency) ? { currency: normalizeCurrency(ex.currency) } : {}),
         }});
       }));
       const withTempIds = candidates.map((c, i) => ({ ...c.candidate, id: `__new_${i}`, invoiceNo: c.candidate.invoice_no, invoiceDate: c.candidate.invoice_date }));

@@ -142,6 +142,7 @@ const he = {
   inv_possible_dup_hint: "אותו ספק ואותו מספר חשבונית (או אותו סכום ותאריך) כמו חשבונית אחרת. בדקו ומחקו את העותק המיותר.",
   inv_possible_dups: "כפילויות אפשריות ({n})",
   inv_no_date: "ללא תאריך",
+  inv_foreign_note: "{n} במטבע זר — לא נכללות בסכומים בש״ח",
   dedupe_banner: "{n} חשבוניות כפולות הוסרו מהרשימה ומהסיכומים",
   dedupe_banner_amount: "{amount} כבר לא נספרים פעמיים",
   dedupe_undo: "ביטול",
