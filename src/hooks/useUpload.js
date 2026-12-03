@@ -73,7 +73,7 @@ export function useUpload({ invoices, addInvoice, getSupplier, refreshPlan, onNo
       const withTempIds = candidates.map((c, i) => ({ ...c.candidate, id: `__new_${i}`, invoiceNo: c.candidate.invoice_no, invoiceDate: c.candidate.invoice_date }));
       const dupeSet = findLaterDuplicates([...invoices, ...withTempIds]);
       const toAdd = candidates.filter((_, i) => !dupeSet.has(`__new_${i}`));
-      const contentDupes = candidates.length - toAdd.length;
+      let contentDupes = candidates.length - toAdd.length;
 
       let added = 0, attachmentIssues = 0;
       await Promise.allSettled(toAdd.map(async ({ file, candidate }) => {
@@ -82,7 +82,12 @@ export function useUpload({ invoices, addInvoice, getSupplier, refreshPlan, onNo
           if (attachment.attachment_status === "missing") attachmentIssues++;
           await addInvoice({ ...candidate, ...attachment });
           added++;
-        } catch (err) { errors.push(`${file.name}: ${err.message}`); }
+        } catch (err) {
+          // 23505 = the DB's duplicate guard (migration 024) caught a copy the
+          // list check missed (e.g. a concurrent sync) — report as "already exists".
+          if (err?.code === "23505") contentDupes++;
+          else errors.push(`${file.name}: ${err.message}`);
+        }
         setUploadProgress(p => ({ ...p, done: p.done + 1 }));
       }));
 
