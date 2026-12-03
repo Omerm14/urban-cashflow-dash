@@ -316,7 +316,7 @@ function EventTimeline({ integrationId, refreshTrigger }) {
     no_invoice_found:   { ch: "✕", color: T.red, reason: t("act_reason_no_invoice") },
   }[type] || { ch: "·", color: T.t3 });
   // Retry markers and listing caps are bookkeeping, not files.
-  const HIDDEN = new Set(["message_incomplete", "message_complete", "listing_truncated"]);
+  const HIDDEN = new Set(["message_incomplete", "message_complete", "listing_truncated", "file_done"]);
 
   if (!events) return <div style={{ color: T.t3, fontFamily: SANS, fontSize: 12 }}>{t("loading")}</div>;
   if (!events.length) return <div style={{ color: T.t3, fontFamily: SANS, fontSize: 12 }}>{t("int_no_events")}</div>;

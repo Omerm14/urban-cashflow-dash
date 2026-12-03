@@ -40,14 +40,16 @@ describe('backlog bigger than one listing (Gmail > 5,000 / Drive > 2,000)', () =
   });
 
   it('failures during the walk keep last_sync where it was, so failed items are listed again', () => {
-    expect(advanceBackfill({ prev: { before_ms: 5, resume_from: t0, had_errors: true }, truncated: false })).toEqual({ next: null, cursorAt: null, stuck: false });
+    expect(advanceBackfill({ prev: { before_ms: 5, resume_from: t0, had_errors: true }, truncated: false })).toEqual({ next: null, cursorAt: null, hold: true, stuck: false });
     const again = advanceBackfill({ prev: { before_ms: 5, resume_from: t0 }, truncated: false, errors: 2 });
     expect(again.next).toEqual({ before_ms: 5, resume_from: t0 });
     expect(nextLastSync(new Date(), { errors: 1, cursorAt: t0 })).toBeNull();
   });
 
   it('gives up instead of looping when the oldest item does not move', () => {
-    expect(advanceBackfill({ prev: { before_ms: 500, resume_from: t0 }, truncated: true, oldestMs: 500 }).stuck).toBe(true);
+    const st = advanceBackfill({ prev: { before_ms: 5000, resume_from: t0 }, truncated: true, oldestMs: 5000 });
+    expect(st.stuck).toBe(true);
+    expect(st.next.before_ms).toBe(4000);         // keeps walking older, never restarts from the top
   });
 
   it('builds the "older than" query terms', () => {
@@ -161,5 +163,40 @@ describe('a file with no invoice in it is reported, not silently dropped', () =>
     await new Promise(res => setTimeout(res, 0));
     expect(logged.map(e => e.event_type)).toEqual(['no_invoice_found']);
     expect(logged[0].user_id).toBe('u1');
+  });
+});
+
+describe('review follow-ups: folder sync must not re-read the same files every run', () => {
+  it('a file read without an invoice is remembered (by id + modifiedTime) and skipped', () => {
+    const sync = loadSync();
+    const file = { id: 'f1', name: 'logo.png', modifiedTime: '2026-10-01T00:00:00Z' };
+    const seen = { ids: new Set(), legacyNames: new Set(), done: new Set([sync.driveDoneKey(file)]) };
+    expect(sync.isSeenDriveFile(seen, file)).toBe(true);
+    // Edited since → read again.
+    expect(sync.isSeenDriveFile(seen, { ...file, modifiedTime: '2026-11-01T00:00:00Z' })).toBe(false);
+  });
+
+  it('getSeenDriveSources loads file_done markers, scoped to the user', async () => {
+    const filters = [];
+    const chain = (rows) => {
+      const c = {
+        select: () => c, order: () => c,
+        eq: (k, v) => { filters.push([k, v]); return c; },
+        range: () => c,
+        then: r => r({ data: rows, error: null, count: rows.length }),
+      };
+      return c;
+    };
+    const sync = loadSync(t => chain(t === 'sync_events' ? [{ source_file: 'drive:f1:t' }] : []));
+    const seen = await sync.getSeenDriveSources('u1');
+    expect([...seen.done]).toEqual(['drive:f1:t']);
+    expect(filters).toContainEqual(['event_type', 'file_done']);
+    expect(filters.filter(([k]) => k === 'user_id').every(([, v]) => v === 'u1')).toBe(true);
+  });
+
+  it('a walk that had failures holds last_sync when it finishes', () => {
+    const r = advanceBackfill({ prev: { before_ms: 5, resume_from: '2026-12-01T00:00:00Z', had_errors: true }, truncated: false });
+    expect(r.hold).toBe(true);
+    expect(nextLastSync(new Date(), { truncated: r.hold || undefined })).toBe(null);
   });
 });

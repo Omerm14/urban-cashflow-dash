@@ -23,6 +23,11 @@
 -- supplierKey). Checked against the JS on real Postgres 16 (PGlite) with the
 -- invoiceKey test vectors + RTL/fullwidth/ß/NBSP cases;
 -- tests/invoiceCanonSql.test.js guards the shape of this file.
+-- After this, "Undo" can't make an exact copy active next to its original
+-- (the index refuses it): /api/invoices/dedupe/undo restores the rest and
+-- returns those ids as `blocked`. Deleting a kept invoice deletes its hidden
+-- copies with it (server/routes/invoices.js), so ON DELETE SET NULL never
+-- has to un-hide them.
 -- No row changes: two functions + one index added, one index replaced.
 
 CREATE OR REPLACE FUNCTION canon_invoice_no(raw text) RETURNS text

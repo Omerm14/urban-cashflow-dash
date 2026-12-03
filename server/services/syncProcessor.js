@@ -467,7 +467,7 @@ const getSeenDriveSources = async userId => {
     else { const b = baseFilename(r.source_file); if (b) legacyNames.add(b); }
   });
   const first = await query().range(0, SEEN_FILES_PAGE_SIZE - 1);
-  if (first.error) { console.error('[sync] seen-drive fetch failed:', first.error.message); return { ids, legacyNames }; }
+  if (first.error) { console.error('[sync] seen-drive fetch failed:', first.error.message); return { ids, legacyNames, done: new Set() }; }
   add(first.data);
   const total = first.count ?? (first.data || []).length;
   const remainingPages = Math.max(0, Math.ceil(total / SEEN_FILES_PAGE_SIZE) - 1);
@@ -479,7 +479,7 @@ const getSeenDriveSources = async userId => {
     if (page.error) { console.error('[sync] seen-drive fetch failed:', page.error.message); continue; }
     add(page.data);
   }
-  return { ids, legacyNames };
+  return { ids, legacyNames, done: await getDoneDriveFiles(userId) };
 };
 // Every Gmail-sourced invoice's sync_source_meta, paginated past PostgREST's
 // 1000-row cap (rows past it were treated as unseen and re-downloaded).
@@ -498,7 +498,30 @@ const getImportedGmailRows = async userId => {
   return rows;
 };
 exports.getImportedGmailRows = getImportedGmailRows;
-const isSeenDriveFile = (seen, file) => seen.ids.has(file.id) || seen.legacyNames.has(String(file.name || '').toLowerCase());
+// A Drive file that was read but produced no invoice and has nothing left to
+// retry (not an invoice, unsupported type, unreadable amount, failures used
+// up). Folder syncs list the whole folder every run, so without this marker
+// such files were downloaded and OCR'd again on every sync. Keyed by
+// modifiedTime too: an edited file is read again.
+const driveDoneKey = file => `drive:${file.id}:${file.modifiedTime || ''}`;
+const markDriveFileDone = (integrationId, userId, file) =>
+  logSyncEvent(integrationId, userId, 'file_done', { source_file: driveDoneKey(file) });
+const getDoneDriveFiles = async userId => {
+  const keys = new Set();
+  for (let from = 0; ; from += SEEN_FILES_PAGE_SIZE) {
+    const { data, error } = await supabase.from('sync_events').select('source_file')
+      .eq('user_id', userId).eq('event_type', 'file_done')
+      .order('id').range(from, from + SEEN_FILES_PAGE_SIZE - 1);
+    if (error) { console.error('[sync] done-drive fetch failed:', error.message); break; }
+    for (const e of data || []) if (e.source_file) keys.add(e.source_file);
+    if (!data || data.length < SEEN_FILES_PAGE_SIZE) break;
+  }
+  return keys;
+};
+const isSeenDriveFile = (seen, file) =>
+  seen.ids.has(file.id) || seen.legacyNames.has(String(file.name || '').toLowerCase()) || Boolean(seen.done?.has(driveDoneKey(file)));
+exports.markDriveFileDone = markDriveFileDone;
+exports.driveDoneKey = driveDoneKey;
 exports.getSeenDriveSources = getSeenDriveSources;
 exports.isSeenDriveFile = isSeenDriveFile;
 
@@ -750,8 +773,8 @@ exports.syncGoogleDrive = async (integration, userId) => {
   const CONCURRENCY = 3;
   const filesToProcess = files.filter(file => {
     if (isSeenDriveFile(seenFiles, file)) {
-      console.log(`[sync:drive] skipping already-imported file: ${file.name}`);
-      logSyncEvent(integration.id, userId, 'dedup_skipped', { source_file: file.name });
+      // Not logged as an event: folder syncs list every file on every run, so
+      // this fired once per imported file per sync and buried real failures.
       skipped++;
       return false;
     }
@@ -775,9 +798,11 @@ exports.syncGoogleDrive = async (integration, userId) => {
           integration.id, 'google_drive', { folder_id: folderId, drive_file_id: file.id },
         );
         errors += failed;
+        if (!saved.length && !failed) markDriveFileDone(integration.id, userId, file);
         return { file, saved, contentSkipped };
       } catch (err) {
         if (await isRetryableFailure(userId, 'download_failed', 'source_file', file.name)) errors++;
+        else markDriveFileDone(integration.id, userId, file);
         console.error(`[sync:drive] ${file.name}:`, err.message);
         logSyncEvent(integration.id, userId, 'download_failed', { source_file: file.name, error_message: err.message });
         return { file, saved: [], contentSkipped: 0 };
@@ -792,7 +817,10 @@ exports.syncGoogleDrive = async (integration, userId) => {
   }
 
   const backfill = advanceBackfill({ prev: prevBackfill, truncated, oldestMs, runStartedAt, errors });
-  if (backfill.stuck) console.error(`[sync:drive] listing backlog did not advance for user ${userId}; walk abandoned`);
+  if (backfill.stuck) {
+    console.error(`[sync:drive] listing backlog did not advance for user ${userId}; stepping past the tied timestamp`);
+    logSyncEvent(integration.id, userId, 'listing_truncated', { source_file: `tied:${oldestMs}` });
+  }
 
   if (leftover.length) {
     const meta = jobMetaFor({ truncated, prev: prevBackfill, cursorAt: backfill.cursorAt });
@@ -809,7 +837,7 @@ exports.syncGoogleDrive = async (integration, userId) => {
   }
   await saveListingBackfill(integration, userId, backfill.next);
 
-  return { added, skipped, filesFound: files.length, errors, truncated: truncated || undefined, cursorAt: backfill.cursorAt || undefined };
+  return { added, skipped, filesFound: files.length, errors, truncated: (truncated || backfill.hold) || undefined, cursorAt: backfill.cursorAt || undefined };
 };
 
 // ─── Gmail sync ──────────────────────────────────────────────────────────────
@@ -972,7 +1000,10 @@ exports.syncGmail = async (integration, userId) => {
 
   const oldestMs = truncated ? await gmailOldestMs(gmail, messages) : NaN;
   const backfill = advanceBackfill({ prev: prevBackfill, truncated, oldestMs, runStartedAt, errors });
-  if (backfill.stuck) console.error(`[sync:gmail] listing backlog did not advance for user ${userId}; walk abandoned`);
+  if (backfill.stuck) {
+    console.error(`[sync:gmail] listing backlog did not advance for user ${userId}; stepping past the tied timestamp`);
+    logSyncEvent(integration.id, userId, 'listing_truncated', { source_file: `tied:${oldestMs}` });
+  }
 
   if (leftover.length) {
     const meta = jobMetaFor({ truncated, prev: prevBackfill, cursorAt: backfill.cursorAt });
@@ -991,7 +1022,7 @@ exports.syncGmail = async (integration, userId) => {
 
   await saveListingBackfill(integration, userId, backfill.next);
 
-  return { added, skipped, filesFound: messages.length, errors, truncated: truncated || undefined, cursorAt: backfill.cursorAt || undefined };
+  return { added, skipped, filesFound: messages.length, errors, truncated: (truncated || backfill.hold) || undefined, cursorAt: backfill.cursorAt || undefined };
 };
 
 // Resumes a chunked Gmail sync_jobs row — mirrors processGoogleDriveFileBatch's
@@ -1210,10 +1241,7 @@ exports.discoverGoogleDriveFiles = async (integration, userId) => {
   const seenFiles = await getSeenDriveSources(userId);
 
   const filesToProcess = files.filter(file => {
-    if (isSeenDriveFile(seenFiles, file)) {
-      logSyncEvent(integration.id, userId, 'dedup_skipped', { source_file: file.name });
-      return false;
-    }
+    if (isSeenDriveFile(seenFiles, file)) return false;  // no event: see syncGoogleDrive
     return true;
   });
 
@@ -1247,8 +1275,10 @@ exports.processGoogleDriveFileBatch = async (integration, userId, files) => {
         results.push(...saved);
         skipped += contentSkipped;
         errors += failed;
+        if (!saved.length && !failed) markDriveFileDone(integration.id, userId, file);
       } catch (err) {
         if (await isRetryableFailure(userId, 'download_failed', 'source_file', file.name)) errors++;
+        else markDriveFileDone(integration.id, userId, file);
         console.error(`[sync:drive:batch] ${file.name}:`, err.message);
         logSyncEvent(integration.id, userId, 'download_failed', { source_file: file.name, error_message: err.message });
       }

@@ -43,6 +43,24 @@ const rowsSafeToUnlink = async (userId, rows, deletingIds) => {
   return [...byPath.values()].filter(r => !stillUsed.has(r.attachment_path));
 };
 
+// Hidden duplicate copies (duplicate_of → one of `rows`) are the same invoice
+// the user is deleting, so they go with it. Left behind, ON DELETE SET NULL
+// un-hid them: the deleted invoice came back, and with two or more copies the
+// canonical unique index (migration 024) made the whole delete fail.
+// On lookup error (e.g. migration 023 not applied) only `rows` are deleted.
+const withHiddenCopies = async (userId, rows) => {
+  const ids = rows.map(r => r.id);
+  if (!ids.length) return rows;
+  const { data, error } = await supabase
+    .from('invoices')
+    .select('id, attachment_path, attachment_backend')
+    .eq('user_id', userId)
+    .in('duplicate_of', ids);
+  if (error) { console.error('[invoices] hidden-copies lookup error:', error.message); return rows; }
+  const seen = new Set(ids);
+  return [...rows, ...(data || []).filter(r => r?.id && !seen.has(r.id))];
+};
+
 // DELETE /api/invoices/:id
 exports.remove = async (req, res) => {
   const { data: row, error } = await supabase
@@ -54,10 +72,12 @@ exports.remove = async (req, res) => {
   if (error) { console.error('[invoices] remove lookup error:', error.message); return res.status(500).json({ error: 'Internal server error' }); }
   if (!row)  return res.status(404).json({ error: 'Invoice not found' });
 
-  const unlink = await rowsSafeToUnlink(req.user.id, [row], [row.id]);
+  const all = await withHiddenCopies(req.user.id, [row]);
+  const allIds = all.map(r => r.id);
+  const unlink = await rowsSafeToUnlink(req.user.id, all, allIds);
 
   const { error: delErr } = await supabase
-    .from('invoices').delete().eq('id', row.id).eq('user_id', req.user.id);
+    .from('invoices').delete().in('id', allIds).eq('user_id', req.user.id);
   if (delErr) { console.error('[invoices] remove delete error:', delErr.message); return res.status(500).json({ error: 'Internal server error' }); }
   // Object removed only after the row delete succeeded — a failed delete
   // never leaves a row pointing at a missing file.
@@ -88,15 +108,16 @@ exports.bulkRemove = async (req, res) => {
     .eq('user_id', req.user.id);
   if (error) { console.error('[invoices] bulkRemove lookup error:', error.message); return res.status(500).json({ error: 'Internal server error' }); }
 
-  const ownedIds = (rows || []).map(r => r.id);
-  const unlink = await rowsSafeToUnlink(req.user.id, rows || [], ownedIds);
+  const owned = await withHiddenCopies(req.user.id, rows || []);
+  const ownedIds = owned.map(r => r.id);
+  const unlink = await rowsSafeToUnlink(req.user.id, owned, ownedIds);
   if (ownedIds.length) {
     const { error: delErr } = await supabase
       .from('invoices').delete().in('id', ownedIds).eq('user_id', req.user.id);
     if (delErr) { console.error('[invoices] bulkRemove delete error:', delErr.message); return res.status(500).json({ error: 'Internal server error' }); }
   }
   await Promise.allSettled(unlink.map(removeAttachment));
-  res.json({ ok: true, deleted: ownedIds.length });
+  res.json({ ok: true, deleted: (rows || []).length, hidden_copies_deleted: ownedIds.length - (rows || []).length });
 };
 
 // POST /api/invoices/bulk-status  { ids: [...], status: 'Paid' | 'Unpaid' }
@@ -193,6 +214,20 @@ const loadUserInvoicesForDedupe = async userId => {
 // already marked; the kept row must also be this user's and unmarked (checked
 // by the caller's plan, which is built from this user's rows only).
 const markGroup = async (userId, group) => {
+  // The plan may be stale (two tabs, or "Resolve all" racing the automatic
+  // cleanup): skip the group if its kept row has been hidden meanwhile, so a
+  // row never points at a hidden copy.
+  const { data: keepRow, error: keepErr } = await supabase.from('invoices').select('id')
+    .eq('id', group.keep).eq('user_id', userId).is('duplicate_of', null);
+  if (keepErr) throw keepErr;
+  if (!keepRow?.length) return [];
+  // Copies already pointing at a row about to be hidden follow it to the kept row.
+  const { error: chainErr } = await supabase.from('invoices')
+    .update({ duplicate_of: group.keep })
+    .in('duplicate_of', group.hide)
+    .eq('user_id', userId)
+    .select('id');
+  if (chainErr) throw chainErr;
   const { data, error } = await supabase.from('invoices')
     .update({ duplicate_of: group.keep })
     .in('id', group.hide)
@@ -202,6 +237,8 @@ const markGroup = async (userId, group) => {
   if (error) throw error;
   return (data || []).map(r => r.id);
 };
+
+exports._markGroup = markGroup;
 
 // POST /api/invoices/dedupe  { apply?: boolean, include_review?: boolean, keep_ids?: string[] }
 // Without apply: returns the plan only. With apply: hides the auto tier (and
@@ -238,12 +275,33 @@ exports.undoDedupe = async (req, res) => {
   const ids = Array.isArray(req.body?.ids) ? req.body.ids : null;
   if (ids && !ids.length) return res.json({ ok: true, restored: [] });
   if (ids && ids.length > 1000) return res.status(400).json({ error: 'Cannot restore more than 1000 invoices at once' });
-  let q = supabase.from('invoices').update({ duplicate_of: null })
+  const restoreQ = () => supabase.from('invoices').update({ duplicate_of: null })
     .eq('user_id', req.user.id).not('duplicate_of', 'is', null);
+  let q = restoreQ();
   if (ids) q = q.in('id', ids);
   const { data, error } = await q.select('id');
-  if (error) { console.error('[invoices] undoDedupe error:', error.message); return res.status(500).json({ error: 'Internal server error' }); }
-  res.json({ ok: true, restored: (data || []).map(r => r.id) });
+  if (!error) return res.json({ ok: true, restored: (data || []).map(r => r.id), blocked: [] });
+  if (error.code !== '23505') { console.error('[invoices] undoDedupe error:', error.message); return res.status(500).json({ error: 'Internal server error' }); }
+
+  // The canonical unique index (migration 024) refuses to make an exact copy
+  // active next to its original. Restore one row at a time; exact copies stay
+  // hidden and are reported as `blocked`.
+  let targets = ids;
+  if (!targets) {
+    const { data: hid, error: hidErr } = await supabase.from('invoices').select('id')
+      .eq('user_id', req.user.id).not('duplicate_of', 'is', null).limit(1000);
+    if (hidErr) { console.error('[invoices] undoDedupe list error:', hidErr.message); return res.status(500).json({ error: 'Internal server error' }); }
+    targets = (hid || []).map(r => r.id);
+  }
+  const restored = [], blocked = [];
+  for (const id of targets) {
+    const { data: one, error: oneErr } = await restoreQ().eq('id', id).select('id');
+    if (!oneErr) { restored.push(...(one || []).map(r => r.id)); continue; }
+    if (oneErr.code === '23505') { blocked.push(id); continue; }
+    console.error('[invoices] undoDedupe error:', oneErr.message);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+  res.json({ ok: true, restored, blocked });
 };
 
 exports.uploadAttachment = async (req, res) => {

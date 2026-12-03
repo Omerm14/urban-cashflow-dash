@@ -69,7 +69,7 @@ const makeRes = () => ({
 });
 
 // Minimal PostgREST mock over an in-memory table; records every user_id filter.
-const setup = (invoiceRows, supplierRows = []) => {
+const setup = (invoiceRows, supplierRows = [], { uniqueIndex = false } = {}) => {
   const db = { invoices: invoiceRows.map(r => ({ ...r })), suppliers: supplierRows };
   const scoped = [];
   const from = table => {
@@ -82,15 +82,29 @@ const setup = (invoiceRows, supplierRows = []) => {
     const chain = {
       select: () => chain,
       update: patch => { f.op = 'update'; f.patch = patch; return chain; },
+      delete: () => { f.op = 'delete'; return chain; },
       eq: (k, v) => { f.eq[k] = v; if (k === 'user_id') scoped.push([table, f.op, v]); return chain; },
       in: (k, v) => { f.in[k] = v; return chain; },
       is: (k, v) => { f.is[k] = v; return chain; },
       not: (k) => { f.not[k] = true; return chain; },
       order: () => chain,
       range: (a, b) => { f.range = [a, b]; return chain; },
+      limit: n => { f.range = [0, n - 1]; return chain; },
+      maybeSingle: () => ({ then: resolve => chain.then(({ data, error }) => resolve({ data: data?.[0] ?? null, error })) }),
       then: resolve => {
         let hit = db[table].filter(match);
-        if (f.op === 'update') { hit.forEach(r => Object.assign(r, f.patch)); return resolve({ data: hit.map(r => ({ id: r.id })), error: null }); }
+        if (f.op === 'update') {
+          // Migration 024's index: an exact copy can't become active next to its original.
+          if (uniqueIndex && f.patch.duplicate_of === null) {
+            const active = db[table].filter(r => !r.duplicate_of && !hit.includes(r));
+            const key = r => `${r.user_id}|${r.invoice_no}|${r.amount}`;
+            const keys = hit.map(key);
+            if (keys.some((k, i) => keys.indexOf(k) !== i || active.some(a => key(a) === k)))
+              return resolve({ data: null, error: { code: '23505', message: 'duplicate key' } });
+          }
+          hit.forEach(r => Object.assign(r, f.patch)); return resolve({ data: hit.map(r => ({ id: r.id })), error: null });
+        }
+        if (f.op === 'delete') { db[table] = db[table].filter(r => !hit.includes(r)); return resolve({ data: null, error: null }); }
         if (f.range) hit = hit.slice(f.range[0], f.range[1] + 1);
         return resolve({ data: hit, error: null });
       },
@@ -160,6 +174,44 @@ describe('POST /api/invoices/dedupe', () => {
     await routes.undoDedupe({ user: { id: 'u1' }, body: {} }, all);
     expect(all.body.restored).toEqual(['c']);
     expect(db.invoices.find(r => r.id === 'x').duplicate_of).toBe('other');
+  });
+});
+
+describe('review follow-ups', () => {
+  it('undo after migration 024 restores what it can and reports exact copies as blocked', async () => {
+    const { routes, db } = setup([
+      inv('a'), inv('b', { duplicate_of: 'a' }),                          // exact copy: stays hidden
+      inv('c', { invoice_no: 'X9', amount: 5 }), inv('d', { invoice_no: 'X9', amount: 6, duplicate_of: 'c' }),
+    ], [], { uniqueIndex: true });
+    const res = makeRes();
+    await routes.undoDedupe({ user: { id: 'u1' }, body: {} }, res);
+    expect(res.statusCode).toBe(200);
+    expect(res.body.restored).toEqual(['d']);
+    expect(res.body.blocked).toEqual(['b']);
+    expect(db.invoices.find(r => r.id === 'b').duplicate_of).toBe('a');
+  });
+
+  it('deleting a kept invoice deletes its hidden copies too (never un-hides them)', async () => {
+    const { routes, db } = setup([
+      inv('a'), inv('b', { duplicate_of: 'a' }), inv('c', { duplicate_of: 'a' }),
+      inv('x', { user_id: 'u2', duplicate_of: 'a' }),                     // other user's row is never touched
+      inv('keep-me', { invoice_no: 'Z1' }),
+    ]);
+    const res = makeRes();
+    await routes.remove({ user: { id: 'u1' }, params: { id: 'a' } }, res);
+    expect(res.body.ok).toBe(true);
+    expect(db.invoices.map(r => r.id).sort()).toEqual(['keep-me', 'x']);
+  });
+
+  it('a stale plan never hides rows under a kept row that is itself hidden', async () => {
+    const { routes, db } = setup([inv('a', { duplicate_of: 'zz' }), inv('b'), inv('c', { duplicate_of: 'b' })]);
+    // Plan made before 'a' was hidden: keep a, hide b.
+    expect(await routes._markGroup('u1', { keep: 'a', hide: ['b'] })).toEqual([]);
+    expect(db.invoices.find(r => r.id === 'b').duplicate_of).toBe(null);
+    // Kept row active: b is hidden, and c (pointing at b) follows to a — no chains.
+    db.invoices.find(r => r.id === 'a').duplicate_of = null;
+    expect(await routes._markGroup('u1', { keep: 'a', hide: ['b'] })).toEqual(['b']);
+    expect(db.invoices.find(r => r.id === 'c').duplicate_of).toBe('a');
   });
 });
 
