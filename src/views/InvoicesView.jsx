@@ -13,6 +13,7 @@ import SuccessOverlay from "../components/SuccessOverlay";
 import ResolveDuplicatesModal from "../components/ResolveDuplicatesModal";
 import { isPayable, isCreditInv, sumAmount, monthKey, invoiceTotals, NO_DATE_MONTH } from "../utils/invoice";
 import { sortInvoices, groupBySupplier, SORT_KEYS } from "../utils/sortInvoices";
+import { filterInvoices } from "../utils/invoiceFilters";
 import {
   Calendar, Filter, X, Check, CheckCircle2, AlertTriangle, Zap, Paperclip, Pencil, Download, Clock,
   ChevronLeft, ChevronRight, ArrowUpDown, ArrowUp, ArrowDown,
@@ -414,12 +415,11 @@ export default function InvoicesView({ invoices, loading, selectedMonth, onMonth
   const [showResolve, setShowResolve] = useState(false);
   const dupeCount = dupeIds ? invoices.filter(i => dupeIds.has(i.id)).length : 0;
   const activeFilters = filterStatuses.size + filterSuppliers.size;
-  const filteredInvoices = sortInvoices(invoices.filter(inv => {
-    if (onlyDupes && !dupeIds?.has(inv.id)) return false;
-    if (filterStatuses.size > 0 && !filterStatuses.has(inv.status)) return false;
-    if (filterSuppliers.size > 0 && !filterSuppliers.has(groupName(inv))) return false;
-    return true;
-  }), sort.key, sort.dir);
+  const filteredInvoices = sortInvoices(
+    filterInvoices(invoices, { onlyDupes, dupeIds, statuses: filterStatuses, suppliers: filterSuppliers, nameOf: groupName }),
+    sort.key, sort.dir);
+  // Duplicates all resolved/hidden → the toggle disappears, so switch it off too.
+  useEffect(() => { if (onlyDupes && dupeCount === 0) setOnlyDupes(false); }, [onlyDupes, dupeCount]);
   const overdueThisMonth = invoices.filter(inv => monthKey(inv) === selectedMonth && (inv.status === "Overdue" || inv.status === "overdue"));
 
   useEffect(() => {
