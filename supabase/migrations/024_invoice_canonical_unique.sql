@@ -51,7 +51,7 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
   SELECT CASE WHEN raw IS NULL THEN '' ELSE btrim(
     regexp_replace(
       regexp_replace(
-        regexp_replace(lower(normalize(raw, NFC)), '[״"“”]', '"', 'g'),
+        regexp_replace(lower(normalize(raw, NFC)), '[״"“”]+', '"', 'g'),
       '[\s\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+', ' ', 'g'),     -- JS \s: includes NBSP and other Unicode spaces
     '[.,\s\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+$', ''),
   ' ') END

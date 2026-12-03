@@ -92,16 +92,27 @@ const translatePrompt = name =>
 // ─── Robust JSON extraction ──────────────────────────────────────────────────
 // Strip markdown fences, then repair malformed JSON (e.g. unescaped Hebrew
 // quotes like בע"מ, trailing commas) via jsonrepair before parsing.
+// The model escapes each half of a Hebrew abbreviation quote separately
+// (\"\"), so names arrived as בע""מ - 17 suppliers of one account were
+// stored that way and stopped matching their saved supplier. A run of quote
+// marks inside a value is always one quote: collapse it in every string field.
+const QUOTE_RUN = /(["״“”])["״“”]+/g;
+const collapseQuotes = v =>
+  typeof v === 'string' ? v.replace(QUOTE_RUN, '$1')
+  : Array.isArray(v) ? v.map(collapseQuotes)
+  : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, collapseQuotes(x)]))
+  : v;
+
 const extractJson = (text, wantArray) => {
   const clean = text.replace(/```json\s*/gi, '').replace(/```/g, '').trim();
   if (wantArray) {
     const arr = clean.match(/\[[\s\S]*\]/);
-    if (arr) { try { return JSON.parse(jsonrepair(arr[0])); } catch { /* fall through */ } }
+    if (arr) { try { return collapseQuotes(JSON.parse(jsonrepair(arr[0]))); } catch { /* fall through */ } }
   }
   const obj = clean.match(/\{[\s\S]*\}/);
   if (obj) {
     try {
-      const parsed = JSON.parse(jsonrepair(obj[0]));
+      const parsed = collapseQuotes(JSON.parse(jsonrepair(obj[0])));
       return wantArray ? [parsed] : parsed;
     } catch { /* fall through */ }
   }
@@ -235,6 +246,7 @@ const translate = async (name, userId) => {
 };
 
 module.exports = {
+  _extractJson: extractJson,
   MODEL,
   EXTRACT_PROMPT,
   EXTRACT_MULTI_PROMPT,

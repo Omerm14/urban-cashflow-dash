@@ -47,7 +47,7 @@ export const sameInvoiceNo = (a, b) => {
 export const supplierKey = raw => {
   if (raw == null) return '';
   return String(raw).normalize('NFC').toLowerCase()
-    .replace(/[״"“”]/g, '"')
+    .replace(/[״"“”]+/g, '"')
     .replace(/\s+/g, ' ')
     .replace(/[.,\s]+$/, '')
     .trim();

@@ -164,7 +164,7 @@ export const getAmountAnomaly = (invoice, allInvoices) => {
 };
 
 // Canonical form: NFC, lowercase, all quote variants → ASCII "
-const norm    = s => s?.normalize('NFC').toLowerCase().trim().replace(/[״"""]/g, '"') ?? '';
+const norm    = s => s?.normalize('NFC').toLowerCase().trim().replace(/[״"""]+/g, '"') ?? '';
 
 // Two invoices are duplicates when they share a supplier and:
 //  - their invoice numbers match after canonicalisation (sameInvoiceNo — catches
