@@ -5,7 +5,7 @@ const storage    = require('../lib/storage');
 const { extractFromBuffer } = require('../lib/extraction');
 const { mergeTokenUpdate } = require('../lib/mergeTokenUpdate');
 const { isDriveId } = require('../lib/validate');
-const { canonInvoiceNo, sameInvoiceNo, supplierKey } = require('../lib/invoiceKey');
+const { supplierKey, sameInvoiceByNumber } = require('../lib/invoiceKey');
 
 // ─── Date / due-date helpers (mirror of src/utils/dates.js) ─────────────────
 
@@ -50,45 +50,8 @@ const calcDueDate = (invoiceDate, terms) => {
   return null;
 };
 
-// ─── Supplier matching (mirror of src/utils/invoice.js) ─────────────────────
-
-const norm     = s => s?.normalize('NFC').toLowerCase().trim().replace(/[״"""]/g, '"') ?? '';
-const STOP     = new Set(['בע"מ', 'בעמ', 'ובע"מ']);
-
-const matchSupplier = (name, suppliers) => {
-  if (!name || !suppliers?.length) return null;
-  const n = norm(name);
-
-  // 1. Exact match
-  let hit = suppliers.find(s => norm(s.name) === n);
-  if (hit) return hit;
-
-  // 2. Substring match — one name contains the other (no ratio gate so that short
-  //    stored names like "ארגל" match longer extracted names like "ארגל אקספרס").
-  //    When multiple suppliers match, pick the one with the longest name (most specific).
-  const subMatches = suppliers.filter(s => {
-    const sn = norm(s.name);
-    return n.includes(sn) || sn.includes(n);
-  });
-  if (subMatches.length === 1) return subMatches[0];
-  if (subMatches.length > 1) {
-    return subMatches.reduce((best, s) =>
-      norm(s.name).length > norm(best.name).length ? s : best
-    );
-  }
-
-  // 3. Word-overlap scoring
-  const words = n.split(/\s+/).filter(w => w.length > 2 && !STOP.has(w));
-  if (!words.length) return null;
-  let best = null, bestScore = 0, secondBest = 0;
-  suppliers.forEach(s => {
-    const sw = norm(s.name).split(/\s+/).filter(w => !STOP.has(w));
-    const score = words.filter(w => sw.some(x => x.includes(w) || w.includes(x))).length;
-    if (score > bestScore)       { secondBest = bestScore; bestScore = score; best = s; }
-    else if (score > secondBest) { secondBest = score; }
-  });
-  return bestScore >= Math.ceil(words.length / 2) && bestScore > secondBest ? best : null;
-};
+// Supplier matching lives in server/lib/supplierMatch.js (mirror of src/utils/invoice.js).
+const { matchSupplier } = require('../lib/supplierMatch');
 
 // strict=true disables fuzzyMatch — used for same-PDF batch dedup so multiple
 // invoices with identical supplier/amount/date (e.g. recurring) aren't wrongly skipped
@@ -103,16 +66,14 @@ const matchSupplier = (name, suppliers) => {
 // invoice_no is compared by canonInvoiceNo() (server/lib/invoiceKey.js), not raw
 // text: RTL OCR returns "266000658SI" for "SI266000658", and the raw compare
 // let those through as new invoices.
-const rawInvoiceNo = s => String(s ?? '').normalize('NFKC').toUpperCase().replace(/[^0-9A-Z\u05D0-\u05EA]/g, '');
 const classifyDuplicateMatch = (candidate, existing, strict = false) => {
   const candSup = supplierKey(candidate.supplier);
   const sameSupplier = inv => supplierKey(inv.supplier) === candSup;
   // A canonical-key match whose raw numbers differ ("1-2" vs "2-1", "12-345"
   // vs "123-45") is only trusted when the amount matches too; otherwise two
   // different invoices would be silently dropped as one.
-  const hasExactMatch = Boolean(canonInvoiceNo(candidate.invoice_no)) && existing.some(inv => sameSupplier(inv) &&
-    sameInvoiceNo(candidate.invoice_no, inv.invoice_no) &&
-    (rawInvoiceNo(candidate.invoice_no) === rawInvoiceNo(inv.invoice_no) || Number(inv.amount) === Number(candidate.amount)));
+  const hasExactMatch = existing.some(inv => sameSupplier(inv) &&
+    sameInvoiceByNumber(candidate.invoice_no, inv.invoice_no, candidate.amount, inv.amount));
   if (hasExactMatch) return 'exact';
   if (strict) return null;
   const hasFuzzyMatch = existing.some(inv => sameSupplier(inv) &&

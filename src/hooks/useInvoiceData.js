@@ -1,8 +1,9 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { STATUS, PALETTE } from "../constants";
 import { calcDueDate, toYM, toYMD } from "../utils/dates";
 import { findDuplicates, matchSupplier, supplierGroupName, getMissingSuppliers, getSupplierMonthlyAnomalies } from "../utils/invoice";
 import { fetchAllRows } from "../utils/fetchAllRows";
+import { splitHiddenDuplicates, shouldAutoDedupe } from "../utils/dedupe";
 import { supabase } from "../lib/supabase";
 import { useAuth } from "../contexts/AuthContext";
 
@@ -13,6 +14,12 @@ export const useInvoiceData = () => {
   const [loading,   setLoading]   = useState(true);
   const [loadError, setLoadError] = useState(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
+  // Copies hidden by the duplicate cleanup (invoices.duplicate_of set). They
+  // are left out of every list and total; `dedupeNotice` drives the
+  // "N duplicates removed · Undo" banner after an automatic cleanup.
+  const [hiddenCount, setHiddenCount] = useState(0);
+  const [dedupeNotice, setDedupeNotice] = useState(null);
+  const autoDedupeRan = useRef(false);
 
   useEffect(() => {
     if (!user) return;
@@ -27,7 +34,9 @@ export const useInvoiceData = () => {
       if (ie) console.error('invoices load error:', ie.message);
       if (se) console.error('suppliers load error:', se.message);
       if (ie || se) setLoadError((ie || se).message);
-      setInvoices(invs  ?? []);
+      const { visible, hidden } = splitHiddenDuplicates(invs ?? []);
+      setInvoices(visible);
+      setHiddenCount(hidden.length);
       setSuppliers(sups ?? []);
       setLoading(false);
     });
@@ -140,14 +149,16 @@ export const useInvoiceData = () => {
     if (!user) return;
     const { data, error } = await fetchAllRows(supabase, 'invoices', { user_id: user.id });
     if (error) { console.error('refreshInvoices:', error.message); throw error; }
-    setInvoices(data ?? []);
+    const { visible, hidden } = splitHiddenDuplicates(data ?? []);
+    setInvoices(visible);
+    setHiddenCount(hidden.length);
   }, [user]);
 
   // Append new invoices from a sync batch without re-fetching everything
   const appendInvoices = useCallback(newInvoices => {
     setInvoices(prev => {
       const existingIds = new Set(prev.map(i => i.id));
-      const fresh = newInvoices.filter(i => !existingIds.has(i.id));
+      const fresh = newInvoices.filter(i => !existingIds.has(i.id) && !i.duplicate_of);
       return fresh.length ? [...prev, ...fresh] : prev;
     });
   }, []);
@@ -187,6 +198,59 @@ export const useInvoiceData = () => {
   }, [invoices, suppliers]);
 
   const dupeIds = useMemo(() => findDuplicates(computed), [computed]);
+
+  // ── Duplicate cleanup (server: POST /api/invoices/dedupe) ──────────────────
+  const callDedupe = useCallback(async (path, body) => {
+    const { data: { session } } = await supabase.auth.getSession();
+    const res = await fetch(`/api/invoices/${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token}` },
+      body: JSON.stringify(body || {}),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error || 'Duplicate cleanup failed');
+    return json;
+  }, []);
+
+  const hideLocally = useCallback(ids => {
+    if (!ids?.length) return;
+    const gone = new Set(ids);
+    setInvoices(p => p.filter(i => !gone.has(i.id)));
+    setHiddenCount(n => n + gone.size);
+  }, []);
+
+  // Once per session, when the list shows duplicates, hide the copies the
+  // server is sure about (same supplier + number + amount). Failures are
+  // silent: the duplicates stay badged as before (e.g. migration 023 not run).
+  useEffect(() => {
+    if (!user || loading || loadError || autoDedupeRan.current) return;
+    if (!shouldAutoDedupe(computed, dupeIds)) return;
+    autoDedupeRan.current = true;
+    callDedupe('dedupe', { apply: true })
+      .then(r => {
+        const applied = r.applied || [];
+        if (!applied.length) return;
+        hideLocally(applied);
+        setDedupeNotice({ ids: applied, amount: (r.auto || []).reduce((s, g) => s + (g.hide.some(id => applied.includes(id)) ? g.extra_amount : 0), 0) });
+      })
+      .catch(err => console.warn('auto dedupe skipped:', err.message));
+  }, [user, loading, loadError, computed, dupeIds, callDedupe, hideLocally]);
+
+  const undoDedupe = useCallback(async ids => {
+    await callDedupe('dedupe/undo', ids ? { ids } : {});
+    setDedupeNotice(null);
+    await refreshInvoices();
+  }, [callDedupe, refreshInvoices]);
+
+  const dismissDedupeNotice = useCallback(() => setDedupeNotice(null), []);
+
+  // Review tier ("Resolve all"): preview first, then apply exactly what was shown.
+  const previewDedupe = useCallback(() => callDedupe('dedupe', {}), [callDedupe]);
+  const resolveDuplicates = useCallback(async keepIds => {
+    const r = await callDedupe('dedupe', { apply: true, include_review: true, keep_ids: keepIds });
+    hideLocally(r.applied || []);
+    return r.applied || [];
+  }, [callDedupe, hideLocally]);
 
   const currentYM = useMemo(() => {
     const now = new Date();
@@ -235,6 +299,7 @@ export const useInvoiceData = () => {
   return {
     suppliers, invoices, computed, dupeIds, monthlyData, allNames, color, maxTotal, kpis, loading, loadError, retryLoad,
     missingSuppliers, anomalyMap,
+    hiddenCount, dedupeNotice, dismissDedupeNotice, undoDedupe, previewDedupe, resolveDuplicates,
     addInvoice, updateInvoice, deleteInvoice, bulkMarkPaid, bulkMarkUnpaid, bulkDelete,
     addSupplier, updateSupplier, deleteSupplier,
     getSupplier, refreshInvoices, appendInvoices, checkCsvExportEntitlement,

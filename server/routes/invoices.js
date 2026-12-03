@@ -172,6 +172,80 @@ const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024; // matches express.json()'s exist
 
 exports._rowsSafeToUnlink = rowsSafeToUnlink;
 
+// ─── Duplicate cleanup ───────────────────────────────────────────────────────
+const { planDuplicateCleanup } = require('../lib/dedupePlan');
+
+const DEDUPE_PAGE = 1000;
+const DEDUPE_COLS = 'id, supplier, invoice_no, amount, invoice_date, status, invoice_type, attachment_path, created_at, duplicate_of';
+
+const loadUserInvoicesForDedupe = async userId => {
+  const rows = [];
+  for (let from = 0; ; from += DEDUPE_PAGE) {
+    const { data, error } = await supabase.from('invoices').select(DEDUPE_COLS)
+      .eq('user_id', userId).order('id').range(from, from + DEDUPE_PAGE - 1);
+    if (error) throw error;
+    rows.push(...(data || []));
+    if (!data || data.length < DEDUPE_PAGE) return rows;
+  }
+};
+
+// Marks `hide` ids as copies of `keep`. Only rows of this user that are not
+// already marked; the kept row must also be this user's and unmarked (checked
+// by the caller's plan, which is built from this user's rows only).
+const markGroup = async (userId, group) => {
+  const { data, error } = await supabase.from('invoices')
+    .update({ duplicate_of: group.keep })
+    .in('id', group.hide)
+    .eq('user_id', userId)
+    .is('duplicate_of', null)
+    .select('id');
+  if (error) throw error;
+  return (data || []).map(r => r.id);
+};
+
+// POST /api/invoices/dedupe  { apply?: boolean, include_review?: boolean, keep_ids?: string[] }
+// Without apply: returns the plan only. With apply: hides the auto tier (and
+// the review tier when include_review — limited to groups whose kept row is in
+// keep_ids when given, i.e. the groups the user saw in the preview).
+// Never deletes a row.
+exports.dedupe = async (req, res) => {
+  const userId = req.user.id;
+  try {
+    const [rows, sups] = await Promise.all([
+      loadUserInvoicesForDedupe(userId),
+      supabase.from('suppliers').select('id, name').eq('user_id', userId),
+    ]);
+    if (sups.error) throw sups.error;
+    const plan = planDuplicateCleanup(rows, sups.data || []);
+    const hiddenTotal = rows.filter(r => r.duplicate_of).length;
+    if (!req.body?.apply) return res.json({ ...plan, applied: [], hidden_total: hiddenTotal });
+
+    const keepIds = Array.isArray(req.body.keep_ids) ? new Set(req.body.keep_ids) : null;
+    const groups = [...plan.auto];
+    if (req.body.include_review) groups.push(...plan.review.filter(g => !keepIds || keepIds.has(g.keep)));
+    const applied = [];
+    for (const g of groups) applied.push(...await markGroup(userId, g));
+    res.json({ ...plan, applied, hidden_total: hiddenTotal + applied.length });
+  } catch (err) {
+    console.error('[invoices] dedupe error:', err.message);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+};
+
+// POST /api/invoices/dedupe/undo  { ids?: string[] }
+// Restores hidden copies (all of this user's, or just `ids`).
+exports.undoDedupe = async (req, res) => {
+  const ids = Array.isArray(req.body?.ids) ? req.body.ids : null;
+  if (ids && !ids.length) return res.json({ ok: true, restored: [] });
+  if (ids && ids.length > 1000) return res.status(400).json({ error: 'Cannot restore more than 1000 invoices at once' });
+  let q = supabase.from('invoices').update({ duplicate_of: null })
+    .eq('user_id', req.user.id).not('duplicate_of', 'is', null);
+  if (ids) q = q.in('id', ids);
+  const { data, error } = await q.select('id');
+  if (error) { console.error('[invoices] undoDedupe error:', error.message); return res.status(500).json({ error: 'Internal server error' }); }
+  res.json({ ok: true, restored: (data || []).map(r => r.id) });
+};
+
 exports.uploadAttachment = async (req, res) => {
   try {
     await assertInvoiceLimit(req.user.id);

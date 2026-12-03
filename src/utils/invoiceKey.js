@@ -53,3 +53,12 @@ export const supplierKey = raw => {
     .trim();
 };
 
+// Raw comparable form (alnum only, order kept). Differs from canonInvoiceNo
+// when only the order of digit groups/letters differs.
+export const rawInvoiceNo = s => String(s ?? '').normalize('NFKC').toUpperCase().replace(/[^0-9A-Z\u05D0-\u05EA]/g, '');
+
+// Same invoice by number: canonical match, and when the raw numbers differ
+// ("1-2" vs "2-1", "12-345" vs "123-45") the amounts must match too.
+export const sameInvoiceByNumber = (aNo, bNo, aAmount, bAmount) =>
+  Boolean(canonInvoiceNo(aNo)) && sameInvoiceNo(aNo, bNo) &&
+  (rawInvoiceNo(aNo) === rawInvoiceNo(bNo) || Number(aAmount) === Number(bAmount));

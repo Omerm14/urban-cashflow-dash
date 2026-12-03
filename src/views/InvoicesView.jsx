@@ -9,6 +9,7 @@ import TermsPicker from "../components/TermsPicker";
 import ListSkeleton from "../components/ListSkeleton";
 import BulkBar from "../components/BulkBar";
 import SuccessOverlay from "../components/SuccessOverlay";
+import ResolveDuplicatesModal from "../components/ResolveDuplicatesModal";
 import { isPayable, isCreditInv, sumAmount, monthKey, invoiceTotals } from "../utils/invoice";
 import {
   Calendar, Filter, X, Check, CheckCircle2, AlertTriangle, Zap, Paperclip, Pencil, Download, Clock,
@@ -344,7 +345,7 @@ function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, sele
   );
 }
 
-export default function InvoicesView({ invoices, loading, selectedMonth, onMonthChange, onMarkPaid, onAddSupplier, onDeleteInvoice, onBulkPaid, onBulkUnpaid, onBulkDelete, onError, dupeIds, preSelectAll, onEditInvoice, onViewAttachment, anomalyMap, missingSuppliers, onMissingAlert, initialFilterStatus, initialSelectedId, supplierColor: supplierColorProp, entitlements, onUpgrade, onCheckExportEntitlement }) {
+export default function InvoicesView({ invoices, loading, selectedMonth, onMonthChange, onMarkPaid, onAddSupplier, onDeleteInvoice, onBulkPaid, onBulkUnpaid, onBulkDelete, onError, dupeIds, preSelectAll, onEditInvoice, onViewAttachment, anomalyMap, missingSuppliers, onMissingAlert, initialFilterStatus, initialSelectedId, supplierColor: supplierColorProp, entitlements, onUpgrade, onCheckExportEntitlement, onPreviewDedupe, onResolveDuplicates }) {
   const canExportCsv  = entitlements?.csvExport ?? true;
   const canBulkAct    = entitlements?.bulkActions ?? true;
   const T = useT();
@@ -375,6 +376,7 @@ export default function InvoicesView({ invoices, loading, selectedMonth, onMonth
   const toggleStatus = (s) => setFilterStatuses(prev => { const n = new Set(prev); n.has(s) ? n.delete(s) : n.add(s); return n; });
   const toggleSupplier = (s) => setFilterSuppliers(prev => { const n = new Set(prev); n.has(s) ? n.delete(s) : n.add(s); return n; });
   const [onlyDupes, setOnlyDupes] = useState(false);
+  const [showResolve, setShowResolve] = useState(false);
   const dupeCount = dupeIds ? invoices.filter(i => dupeIds.has(i.id)).length : 0;
   const activeFilters = filterStatuses.size + filterSuppliers.size;
   const filteredInvoices = invoices.filter(inv => {
@@ -458,6 +460,16 @@ export default function InvoicesView({ invoices, loading, selectedMonth, onMonth
             style={{ display: "flex", alignItems: "center", gap: 5, padding: "6px 10px", borderRadius: 6, background: onlyDupes ? T.amber : T.amberTint, border: `1px solid ${T.amberBdr}`, color: onlyDupes ? T.surf : T.amber, cursor: "pointer", fontFamily: SANS, fontSize: 12, fontWeight: 600 }}>
             <AlertTriangle size={12} aria-hidden="true" />{t("inv_possible_dups", { n: dupeCount })}
           </button>
+        )}
+        {dupeCount > 0 && onlyDupes && onResolveDuplicates && (
+          <button onClick={() => setShowResolve(true)}
+            style={{ padding: "6px 10px", borderRadius: 6, background: "transparent", border: `1px solid ${T.amberBdr}`, color: T.amber, cursor: "pointer", fontFamily: SANS, fontSize: 12, fontWeight: 600 }}>
+            {t("dedupe_resolve_all")}
+          </button>
+        )}
+        {showResolve && (
+          <ResolveDuplicatesModal onPreview={onPreviewDedupe} onResolve={onResolveDuplicates}
+            onClose={() => setShowResolve(false)} onError={() => onError?.(t("inv_action_failed"))} />
         )}
         <div ref={filterRef} style={{ position: "relative" }}>
           <button onClick={() => setFilterOpen(v => !v)} aria-expanded={filterOpen} style={{ display: "flex", alignItems: "center", gap: 5, padding: "6px 10px", borderRadius: 6, background: activeFilters > 0 ? T.accentTint : "transparent", border: `1px solid ${activeFilters > 0 ? T.accentBdr : T.bdr}`, color: activeFilters > 0 ? T.accent : T.t2, cursor: "pointer", fontFamily: SANS, fontSize: 12, fontWeight: activeFilters > 0 ? 600 : 400 }}>

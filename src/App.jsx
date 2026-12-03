@@ -25,6 +25,7 @@ import EditInvoiceModal from "./components/EditInvoiceModal";
 import AttachmentPreviewModal from "./components/AttachmentPreviewModal";
 import IntegrationsPage from "./components/IntegrationsPage";
 import UsageBanner from "./components/UsageBanner";
+import DedupeBanner from "./components/DedupeBanner";
 import AdminPage from "./pages/AdminPage";
 import { MissingSuppliersModal, AnomalyModal } from "./components/AlertModals";
 
@@ -94,6 +95,7 @@ export default function App() {
   const {
     suppliers, computed: invoices, dupeIds, allNames, loading: invoicesLoading, loadError, retryLoad,
     missingSuppliers, anomalyMap,
+    dedupeNotice, dismissDedupeNotice, undoDedupe, previewDedupe, resolveDuplicates,
     addInvoice, updateInvoice, deleteInvoice, bulkMarkPaid, bulkMarkUnpaid, bulkDelete,
     addSupplier, updateSupplier, deleteSupplier, getSupplier,
     refreshInvoices, checkCsvExportEntitlement,
@@ -325,6 +327,7 @@ export default function App() {
               {(isAtLimit || isNearLimit) && (
                 <UsageBanner plan={plan} used={planUsed} limit={planLimit} remaining={planLimit - planUsed} onUpgrade={handleUpgradeClick} />
               )}
+              <DedupeBanner notice={dedupeNotice} onUndo={undoDedupe} onDismiss={dismissDedupeNotice} />
               {loadError && (
                 <div role="alert" style={{ display: "flex", alignItems: "center", gap: 12, margin: "16px clamp(20px,3vw,36px) 0", padding: "12px 16px", background: T.redTint, border: `1px solid ${T.redBdr}`, borderRadius: 10, fontFamily: SANS, fontSize: 13, color: T.t1 }}>
                   <span style={{ flex: 1 }}>{t("data_load_error")}</span>
@@ -338,7 +341,7 @@ export default function App() {
                         extracting={extracting} uploadProgress={uploadProgress}
                         invoices={invoices} onContinue={() => setOnboardingDismissed(true)} />
                     : <DashboardView invoices={invoices} suppliers={suppliers} loading={invoicesLoading} onPayAll={handlePayAll} chartData={chartData} supplierNames={allNames} supplierColor={getSupplierColor} user={user} onMissingAlert={() => setShowMissingModal(true)} onAnomalyAlert={() => setShowAnomalyModal(true)} missingSuppliers={missingSuppliers} anomalyMap={anomalyMap} onViewMonth={handleViewMonth} onNavigateFiltered={(status) => { setView("invoices"); setInitialFilterStatus(status); }} />)}
-                  {view === "invoices" && <InvoicesView invoices={invoices} loading={invoicesLoading} selectedMonth={selectedMonth} onMonthChange={setSelectedMonth} onMarkPaid={handleMarkPaid} onAddSupplier={addSupplier} onDeleteInvoice={deleteInvoice} onBulkPaid={handleBulkPaid} onBulkUnpaid={handleBulkUnpaid} onBulkDelete={bulkDelete} onError={showTransientError} dupeIds={dupeIds} preSelectAll={preSelectAll} onEditInvoice={setEditInvoice} anomalyMap={anomalyMap} missingSuppliers={missingSuppliers} onMissingAlert={() => setShowMissingModal(true)} initialFilterStatus={initialFilterStatus} initialSelectedId={deepLinkInvoiceId} onViewAttachment={handleViewAttachment} supplierColor={getSupplierColor} entitlements={entitlements} onUpgrade={handleUpgradeClick} onCheckExportEntitlement={checkCsvExportEntitlement} />}
+                  {view === "invoices" && <InvoicesView invoices={invoices} loading={invoicesLoading} selectedMonth={selectedMonth} onMonthChange={setSelectedMonth} onMarkPaid={handleMarkPaid} onAddSupplier={addSupplier} onDeleteInvoice={deleteInvoice} onBulkPaid={handleBulkPaid} onBulkUnpaid={handleBulkUnpaid} onBulkDelete={bulkDelete} onError={showTransientError} dupeIds={dupeIds} preSelectAll={preSelectAll} onEditInvoice={setEditInvoice} anomalyMap={anomalyMap} missingSuppliers={missingSuppliers} onMissingAlert={() => setShowMissingModal(true)} initialFilterStatus={initialFilterStatus} initialSelectedId={deepLinkInvoiceId} onViewAttachment={handleViewAttachment} supplierColor={getSupplierColor} entitlements={entitlements} onUpgrade={handleUpgradeClick} onCheckExportEntitlement={checkCsvExportEntitlement} onPreviewDedupe={previewDedupe} onResolveDuplicates={resolveDuplicates} />}
                   {view === "collections" && <CollectionsView {...collections} selectedMonth={collMonth} onMonthChange={setCollMonth} deepLink={collDeepLink} />}
                   {view === "calendar" && <CalendarView computed={invoices} receivables={collections.receivables} customers={collections.customers} calMonth={calMonth} setCalMonth={setCalMonth} color={getSupplierColor} onOpenCustomer={(customerId, month) => { setView("collections"); if (month) setCollMonth(month); setCollDeepLink({ customerId, nonce: Date.now() }); }} />}
                   {view === "integrations" && <IntegrationsPage
