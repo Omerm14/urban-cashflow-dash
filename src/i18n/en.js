@@ -48,6 +48,7 @@ const en = {
   inv_sort_default: "Default order",
   inv_sort_asc: "Ascending",
   inv_sort_desc: "Descending",
+  inv_sort_uploaded: "Upload date",
   inv_add: "Add Invoice",
   inv_grouped: "Grouped",
   inv_table: "Table",

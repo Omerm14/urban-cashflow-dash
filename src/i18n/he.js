@@ -104,6 +104,7 @@ const he = {
   inv_sort_default: "סדר ברירת מחדל",
   inv_sort_asc: "סדר עולה",
   inv_sort_desc: "סדר יורד",
+  inv_sort_uploaded: "תאריך העלאה",
   inv_add: "הוסף חשבונית",
   inv_grouped: "לפי ספק",
   inv_table: "טבלה",
