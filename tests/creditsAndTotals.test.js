@@ -40,6 +40,16 @@ describe('monthKey', () => {
     expect(monthKey({ cycleDate: '2026-12-14', dueDate: null, invoiceDate: '2026-09-15' })).toBe('2026-12');
     expect(monthKey({ dueDate: '2026-12-14', invoiceDate: '2026-09-01' })).toBe('2026-12');
     expect(monthKey({ dueDate: null, invoiceDate: '2026-09-01' })).toBe('2026-09');
-    expect(monthKey({})).toBe('');
+    expect(monthKey({})).toBe('none'); // "No date" bucket — was '' (matched no month)
+  });
+});
+
+describe('monthKey — invoices without a usable date', async () => {
+  const { monthKey, NO_DATE_MONTH } = await import('../src/utils/invoice.js');
+  it('puts missing and non-ISO dates in the "No date" bucket instead of a key no month matches', () => {
+    expect(monthKey({ invoiceDate: '2026-10-05' })).toBe('2026-10');
+    expect(monthKey({ cycleDate: '2026-11-30', invoiceDate: '2026-10-05' })).toBe('2026-11');
+    for (const inv of [{}, { invoiceDate: '' }, { invoiceDate: '15/10/2026' }, { dueDate: '2026-13-01' }, null])
+      expect(monthKey(inv)).toBe(NO_DATE_MONTH);
   });
 });

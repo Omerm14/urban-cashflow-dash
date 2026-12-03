@@ -304,7 +304,15 @@ export const sumAmount = list => list.reduce((s, i) => s + (Number(i.amount) || 
 // (kept for credits so a credit sits in the same payment cycle as the invoices
 // it offsets); invoices with no due date fall back to their issue date instead
 // of disappearing from every month.
-export const monthKey = inv => String(inv?.cycleDate || inv?.dueDate || inv?.invoiceDate || '').slice(0, 7);
+// Month an invoice is listed under (YYYY-MM). An invoice with no date, or a
+// date that isn't ISO (OCR "15/10/2026" sliced to "15/10/2"), used to get a
+// key no month pill matched — it vanished from the grouped view. Those go to
+// the NO_DATE_MONTH bucket instead (sorts after every real month).
+export const NO_DATE_MONTH = 'none';
+export const monthKey = inv => {
+  const ym = String(inv?.cycleDate || inv?.dueDate || inv?.invoiceDate || '').slice(0, 7);
+  return /^\d{4}-(0[1-9]|1[0-2])$/.test(ym) ? ym : NO_DATE_MONTH;
+};
 
 // Totals for a set of invoices. paid + outstanding + overdue === billed;
 // credits are reported separately (negative) and netted in `net`.

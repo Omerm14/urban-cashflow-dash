@@ -111,14 +111,28 @@ describe('accountCleanup.js deleteUserData — logos and pagination', () => {
     ];
     mockModule(supabasePath, makeSupabase({ invoices }));
     const deleteAttachment = vi.fn().mockResolvedValue(undefined);
-    const listKeysWithPrefix = vi.fn().mockResolvedValue(['logos/u1/1.png', 'logos/u1/2.png']);
+    // A logo on each backend (uploaded before STORAGE_BACKEND was switched).
+    const listKeysWithPrefix = vi.fn(async (_p, backend) => backend === 'r2' ? ['logos/u1/2.png'] : ['logos/u1/1.png']);
     mockModule(storagePath, { deleteAttachment, listKeysWithPrefix, activeBackend: () => 'r2' });
     const { deleteUserData } = freshRequire('../server/lib/accountCleanup.js');
 
     await deleteUserData('u1');
 
-    expect(listKeysWithPrefix).toHaveBeenCalledWith('logos/u1/');
-    expect(deleteAttachment.mock.calls.map(c => c[0])).toEqual(['u1/shared.pdf', 'logos/u1/1.png', 'logos/u1/2.png']);
+    expect(listKeysWithPrefix.mock.calls).toEqual([['logos/u1/', 'supabase'], ['logos/u1/', 'r2']]);
+    expect(deleteAttachment.mock.calls).toEqual([['u1/shared.pdf', 'r2'], ['logos/u1/1.png', 'supabase'], ['logos/u1/2.png', 'r2']]);
+  });
+
+  it('skips R2 quietly when it is not configured', async () => {
+    mockModule(supabasePath, makeSupabase({ invoices: [] }));
+    const deleteAttachment = vi.fn().mockResolvedValue(undefined);
+    const listKeysWithPrefix = vi.fn(async (_p, backend) => {
+      if (backend === 'r2') throw new Error('R2 storage selected but R2_* env vars are not configured');
+      return ['logos/u1/1.png'];
+    });
+    mockModule(storagePath, { deleteAttachment, listKeysWithPrefix, activeBackend: () => 'supabase' });
+    const { deleteUserData } = freshRequire('../server/lib/accountCleanup.js');
+    await deleteUserData('u1');
+    expect(deleteAttachment.mock.calls).toEqual([['logos/u1/1.png', 'supabase']]);
   });
 
   it('reads attachments past the 1000-row cap', async () => {

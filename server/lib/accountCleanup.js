@@ -42,14 +42,20 @@ async function deleteUserObjects(userId, objects) {
 
   // Company logos (logos/<userId>/…) have no invoice row and GC exempts the
   // logos/ prefix, so account deletion is the only place they can be removed.
-  try {
-    const logoKeys = await storage.listKeysWithPrefix(`logos/${userId}/`);
+  // Both backends: a logo uploaded before STORAGE_BACKEND was switched stays
+  // on the old one. R2 is skipped quietly when it isn't configured.
+  for (const backend of ['supabase', 'r2']) {
+    let logoKeys;
+    try { logoKeys = await storage.listKeysWithPrefix(`logos/${userId}/`, backend); }
+    catch (err) {
+      if (backend === 'r2' && /not configured|not set/.test(err.message)) continue;
+      console.error(`[accountCleanup] failed to list ${backend} logos for deletion:`, err.message);
+      continue;
+    }
     for (const key of logoKeys) {
-      try { await storage.deleteAttachment(key, storage.activeBackend()); }
+      try { await storage.deleteAttachment(key, backend); }
       catch (err) { console.error(`[accountCleanup] failed to delete logo ${key}:`, err.message); }
     }
-  } catch (err) {
-    console.error('[accountCleanup] failed to list logos for deletion:', err.message);
   }
 }
 

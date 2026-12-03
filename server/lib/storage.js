@@ -151,10 +151,11 @@ exports.listAllKeys = async ({ withMeta = false } = {}) => {
   return keys;
 };
 
-// Every key under a prefix (e.g. "logos/<userId>/") on the active backend.
-exports.listKeysWithPrefix = async (prefix) => {
+// Every key under a prefix (e.g. "logos/<userId>/") on `backend` (default:
+// the active one).
+exports.listKeysWithPrefix = async (prefix, backend = activeBackend()) => {
   const clean = prefix.replace(/\/+$/, '');
-  if (activeBackend() === 'r2') {
+  if (backend === 'r2') {
     const { ListObjectsV2Command } = require('@aws-sdk/client-s3');
     const keys = [];
     let token;

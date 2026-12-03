@@ -10,7 +10,7 @@ import ListSkeleton from "../components/ListSkeleton";
 import BulkBar from "../components/BulkBar";
 import SuccessOverlay from "../components/SuccessOverlay";
 import ResolveDuplicatesModal from "../components/ResolveDuplicatesModal";
-import { isPayable, isCreditInv, sumAmount, monthKey, invoiceTotals } from "../utils/invoice";
+import { isPayable, isCreditInv, sumAmount, monthKey, invoiceTotals, NO_DATE_MONTH } from "../utils/invoice";
 import {
   Calendar, Filter, X, Check, CheckCircle2, AlertTriangle, Zap, Paperclip, Pencil, Download, Clock,
   ChevronLeft, ChevronRight,
@@ -186,6 +186,10 @@ function SupplierGroup({ supplier, invoices, selectedIds, onToggleSelect, onTogg
   );
 }
 
+// Month labels/navigation that also handle the "No date" bucket.
+const monthLabel = (ym, t) => ym === NO_DATE_MONTH ? t("inv_no_date") : fmtMonth(ym);
+const nextOf = ym => ym === NO_DATE_MONTH ? currentYM() : nextMonthYM(ym);
+
 function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, selectedIds, onToggleSelect, onToggleAll, onMarkPaid, onSelectAll, onAllPaid, onEditInvoice, onViewAttachment, anomalyMap, onDeleteInvoice, onAddSupplier, supplierColor, onFilterStatus, dupeIds }) {
   const T = useT();
   const { isMobile } = useLayout();
@@ -270,7 +274,7 @@ function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, sele
             const mInvoices = allInvoices.filter(i => monthKey(i) === ym);
             const mTotal = sumAmount(mInvoices.filter(i => !isCreditInv(i)));
             const [y, m] = ym.split("-").map(Number);
-            const shortLabel = new Date(y, m - 1, 1).toLocaleDateString("en-US", { month: "short" }) + " '" + String(y).slice(2);
+            const shortLabel = ym === NO_DATE_MONTH ? t("inv_no_date") : new Date(y, m - 1, 1).toLocaleDateString("en-US", { month: "short" }) + " '" + String(y).slice(2);
             return (
               <button key={ym} data-ym={ym} onClick={() => onPillClick(ym)} style={{ width: PILL_WIDTH, padding: "7px 8px", display: "flex", alignItems: "center", justifyContent: "center", background: active ? T.accent : T.surf2, border: `1px solid ${active ? "transparent" : T.bdr}`, borderRadius: 24, fontFamily: SANS, fontSize: 13, fontWeight: active ? 700 : 500, color: active ? T.accentInk : T.t2, cursor: "pointer", whiteSpace: "nowrap", overflow: "hidden", flexShrink: 0, scrollSnapAlign: "start" }}>
                 {shortLabel}
@@ -296,7 +300,7 @@ function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, sele
           </div>
           <div style={{ padding: "10px 14px", background: T.accentTint, border: `1px solid ${T.accentBdr}`, borderRadius: 8, marginBottom: 12 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-              <span style={{ fontFamily: SANS, fontSize: 12, fontWeight: 600, color: T.accent, flex: 1, minWidth: 0 }}>{isMobile ? fmtMonth(selectedMonth) : `${t("inv_total_due")} · ${fmtMonth(selectedMonth)}`}</span>
+              <span style={{ fontFamily: SANS, fontSize: 12, fontWeight: 600, color: T.accent, flex: 1, minWidth: 0 }}>{isMobile ? monthLabel(selectedMonth, t) : `${t("inv_total_due")} · ${monthLabel(selectedMonth, t)}`}</span>
               <span className="num" style={{ fontWeight: 500, fontSize: isMobile ? 15 : 18, color: T.t1, flexShrink: 0 }}>{fmt(monthTotal)}</span>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap", marginTop: 10, paddingTop: 8, borderTop: `1px solid ${T.accentBdr}` }}>
@@ -332,7 +336,7 @@ function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, sele
       {groups.length === 0 && (
         <div style={{ textAlign: "center", padding: "60px 0", color: T.t3 }}>
           <Calendar size={28} strokeWidth={1} style={{ margin: "0 auto 10px", display: "block" }} aria-hidden="true" />
-          <div style={{ fontFamily: SANS, fontSize: 13 }}>{t("inv_none_month", { month: fmtMonth(selectedMonth) })}</div>
+          <div style={{ fontFamily: SANS, fontSize: 13 }}>{t("inv_none_month", { month: monthLabel(selectedMonth, t) })}</div>
         </div>
       )}
       {groups.map(([supplier, supInvoices]) => (
@@ -428,7 +432,7 @@ export default function InvoicesView({ invoices, loading, selectedMonth, onMonth
     catch (e) { console.error(e); onError?.(t("inv_action_failed")); return false; }
   };
   const handleConfirmPay = async () => {
-    const ids = payInvs.map(i => i.id), count = ids.length, total = payTotal, nm = nextMonthYM(selectedMonth);
+    const ids = payInvs.map(i => i.id), count = ids.length, total = payTotal, nm = nextOf(selectedMonth);
     setShowPayConfirm(false);
     if (!ids.length) return;
     if (!(await runBulk(onBulkPaid, ids))) return;
@@ -686,11 +690,11 @@ export default function InvoicesView({ invoices, loading, selectedMonth, onMonth
             <div style={{ width: 60, height: 60, borderRadius: "50%", background: T.brassTint, border: `1px solid ${T.brassBdr}`, display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 16px" }}>
               <CheckCircle2 size={28} color={T.brass} strokeWidth={1.5} aria-hidden="true" />
             </div>
-            <div style={{ fontFamily: DISPLAY, fontWeight: 700, fontSize: 19, color: T.t1, marginBottom: 7 }}>{t("inv_cleared_title", { month: fmtMonth(selectedMonth) })}</div>
+            <div style={{ fontFamily: DISPLAY, fontWeight: 700, fontSize: 19, color: T.t1, marginBottom: 7 }}>{t("inv_cleared_title", { month: monthLabel(selectedMonth, t) })}</div>
             <div style={{ fontFamily: SANS, color: T.t2, fontSize: 14, marginBottom: 20 }}>{t("inv_cleared_sub")}</div>
             <div style={{ display: "flex", gap: 8 }}>
               <button className="btn btn-ghost" style={{ flex: 1, padding: "10px 0" }} onClick={() => setShowCelebration(false)}>{t("back")}</button>
-              <button className="btn btn-accent" style={{ flex: 2, padding: "10px 0" }} onClick={() => { setShowCelebration(false); onMonthChange(nextMonthYM(selectedMonth)); }}>{t("inv_next_month")} →</button>
+              <button className="btn btn-accent" style={{ flex: 2, padding: "10px 0" }} onClick={() => { setShowCelebration(false); onMonthChange(nextOf(selectedMonth)); }}>{t("inv_next_month")} →</button>
             </div>
           </div>
         </div>
@@ -700,7 +704,7 @@ export default function InvoicesView({ invoices, loading, selectedMonth, onMonth
       {showSuccess && successData && (
         <SuccessOverlay title={t("inv_success_title")} sub={t("inv_success_sub", { n: successData.count })} total={successData.total}
           onBack={() => setShowSuccess(false)}
-          nextLabel={t("inv_next_label", { month: fmtMonth(successData.nextMonth) })}
+          nextLabel={t("inv_next_label", { month: monthLabel(successData.nextMonth, t) })}
           onNext={() => { setShowSuccess(false); onMonthChange(successData.nextMonth); }} />
       )}
     </div>

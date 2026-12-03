@@ -381,6 +381,7 @@ const en = {
   inv_possible_dup: "Possible duplicate",
   inv_possible_dup_hint: "Same supplier and invoice number (or same amount and date) as another invoice. Review and delete the extra copy.",
   inv_possible_dups: "Possible duplicates ({n})",
+  inv_no_date: "No date",
   dedupe_banner: "{n} duplicate invoices were removed from your list and totals",
   dedupe_banner_amount: "{amount} no longer counted twice",
   dedupe_undo: "Undo",
