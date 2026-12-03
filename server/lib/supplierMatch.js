@@ -1,7 +1,7 @@
 // Supplier name matching — mirror of matchSupplier in src/utils/invoice.js.
 // Shared by the sync pipeline and the duplicate cleanup planner.
 
-const norm     = s => s?.normalize('NFC').toLowerCase().trim().replace(/[״"""]/g, '"') ?? '';
+const norm     = s => s?.normalize('NFC').toLowerCase().trim().replace(/[״"""]+/g, '"') ?? '';
 const STOP     = new Set(['בע"מ', 'בעמ', 'ובע"מ']);
 
 const matchSupplier = (name, suppliers) => {
