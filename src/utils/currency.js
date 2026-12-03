@@ -20,3 +20,17 @@ export const fmtAmount = (inv, fmtIls) => {
     return new Intl.NumberFormat("he-IL", { style: "currency", currency: cur, maximumFractionDigits: 2 }).format(Number(inv.amount) || 0);
   } catch { return `${cur} ${Number(inv.amount) || 0}`; }
 };
+
+// "₪1,200 + $119.99": a ₪ total plus each foreign currency summed on its own
+// (never converted). A group with only foreign invoices shows just those, not
+// "₪0". `foreignInvs` = the rows that count toward the total being shown.
+export const fmtWithForeign = (ilsTotal, foreignInvs, fmtIls) => {
+  const sums = new Map();
+  for (const inv of foreignInvs || []) {
+    const cur = normalizeCurrency(inv?.currency);
+    if (cur) sums.set(cur, (sums.get(cur) || 0) + (Number(inv.amount) || 0));
+  }
+  const parts = [...sums].filter(([, a]) => a !== 0).map(([currency, amount]) => fmtAmount({ currency, amount }, fmtIls));
+  if (ilsTotal || !parts.length) parts.unshift(fmtIls(ilsTotal));
+  return parts.join(" + ");
+};

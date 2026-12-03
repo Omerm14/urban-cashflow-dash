@@ -4,7 +4,7 @@ import { isRtlLang, pageScrollLeft } from "../utils/rtl";
 import { FONT_UI as SANS, FONT_DISPLAY as DISPLAY, FONT_MONO as MONO, chartPalette } from "../theme";
 import { fmt, fmtMonth, fmtDate, nextMonthYM, shiftMonthYM } from "../utils/format";
 import { downloadCSV } from "../utils/csv";
-import { fmtAmount, isForeign } from "../utils/currency";
+import { fmtAmount, isForeign, fmtWithForeign } from "../utils/currency";
 import StatusPill from "../components/StatusPill";
 import TermsPicker from "../components/TermsPicker";
 import ListSkeleton from "../components/ListSkeleton";
@@ -71,6 +71,7 @@ function SupplierGroup({ supplier, invoices, selectedIds, onToggleSelect, onTogg
   // no longer inflate it; the footer breaks it down.
   const totals = invoiceTotals(invoices);
   const total = totals.net;
+  const totalLabel = fmtWithForeign(total, invoices.filter(i => isForeign(i) && isPayable(i)), fmt);
   const checkRef = useRef(null);
   const supplierAnomaly = anomalyMap?.get(supplier) || anomalyMap?.get(invoices[0]?.supplier);
   const supplierUnmatched = invoices[0] && invoices[0].supplier && invoices[0].supplierMatched === false;
@@ -101,7 +102,7 @@ function SupplierGroup({ supplier, invoices, selectedIds, onToggleSelect, onTogg
           </button>
         )}
         <span style={{ fontFamily: MONO, fontSize: 11, color: T.t3, background: T.surf2, padding: "2px 7px", borderRadius: 10, fontWeight: 600 }}>{invoices.length}</span>
-        <span className="num" style={{ fontWeight: 500, fontSize: 13, color: T.t1 }}>{fmt(total)}</span>
+        <span className="num" style={{ fontWeight: 500, fontSize: 13, color: T.t1 }}>{totalLabel}</span>
       </div>
       {addingSupplier && (
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", padding: "10px 14px", background: T.amberTint, borderBottom: `1px solid ${T.amberBdr}` }}>
@@ -180,7 +181,7 @@ function SupplierGroup({ supplier, invoices, selectedIds, onToggleSelect, onTogg
         <span style={{ fontFamily: SANS, fontSize: 12, color: T.t3, display: "flex", gap: 12, flexWrap: "wrap", justifyContent: "flex-end" }}>
           {totals.credits !== 0 && <span>{t("inv_owed")}: <span className="num" style={{ color: T.t2 }}>{fmt(totals.owed)}</span></span>}
           {totals.credits !== 0 && <span>{t("inv_credits")}: <span className="num" style={{ color: T.t2 }}>{fmt(totals.credits)}</span></span>}
-          <span>{t("inv_total")}: <span className="num" style={{ color: T.t2 }}>{fmt(total)}</span></span>
+          <span>{t("inv_total")}: <span className="num" style={{ color: T.t2 }}>{totalLabel}</span></span>
         </span>
       </div>
     </div>
@@ -280,7 +281,7 @@ function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, sele
             return (
               <button key={ym} data-ym={ym} onClick={() => onPillClick(ym)} style={{ width: PILL_WIDTH, padding: "7px 8px", display: "flex", alignItems: "center", justifyContent: "center", background: active ? T.accent : T.surf2, border: `1px solid ${active ? "transparent" : T.bdr}`, borderRadius: 24, fontFamily: SANS, fontSize: 13, fontWeight: active ? 700 : 500, color: active ? T.accentInk : T.t2, cursor: "pointer", whiteSpace: "nowrap", overflow: "hidden", flexShrink: 0, scrollSnapAlign: "start" }}>
                 {shortLabel}
-                {mTotal > 0 && <span className="num" style={{ opacity: active ? 0.75 : 0.7, fontWeight: 400, marginInlineStart: 4 }}>₪{Math.round(mTotal / 1000)}k</span>}
+                {mTotal > 0 && <span className="num" style={{ opacity: active ? 0.75 : 0.7, fontWeight: 400, marginInlineStart: 4 }}>{mTotal >= 1000 ? `₪${Math.round(mTotal / 1000)}k` : `₪${Math.round(mTotal)}`}</span>}
               </button>
             );
           })}
