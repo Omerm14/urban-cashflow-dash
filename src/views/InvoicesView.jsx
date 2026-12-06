@@ -11,7 +11,7 @@ import ListSkeleton from "../components/ListSkeleton";
 import BulkBar from "../components/BulkBar";
 import SuccessOverlay from "../components/SuccessOverlay";
 import ResolveDuplicatesModal from "../components/ResolveDuplicatesModal";
-import { isPayable, isCreditInv, sumAmount, monthKey, invoiceTotals, NO_DATE_MONTH } from "../utils/invoice";
+import { isPayable, isCreditInv, sumAmount, monthKey, invoiceTotals, countByKind, NO_DATE_MONTH } from "../utils/invoice";
 import { sortInvoices, groupBySupplier, SORT_KEYS } from "../utils/sortInvoices";
 import { filterInvoices } from "../utils/invoiceFilters";
 import {
@@ -80,11 +80,19 @@ function SupplierGroup({ supplier, invoices, selectedIds, onToggleSelect, onTogg
   const allIds = invoices.map(i => i.id);
   const allSel = allIds.length > 0 && allIds.every(id => selectedIds.has(id));
   const someSel = !allSel && allIds.some(id => selectedIds.has(id));
-  // Header = what is still owed to this supplier, net of credit notes. Paid rows
-  // no longer inflate it; the footer breaks it down.
+  // Header: counts invoices and credit notes separately, shows the gross billed
+  // total, plus what is still owed and (when there are credits) the net balance.
+  // The badge used to count every row while the amount was only the net owed —
+  // 7 paid invoices + 1 credit read as "8 · −2,549 ₪" with no total in sight.
   const totals = invoiceTotals(invoices);
-  const total = totals.net;
-  const totalLabel = fmtWithForeign(total, invoices.filter(i => isForeign(i) && isPayable(i)), fmt);
+  const counts = countByKind(invoices);
+  const hasCredits = counts.credits > 0;
+  const billedLabel = fmtWithForeign(totals.billed, invoices.filter(i => isForeign(i) && !isCreditInv(i)), fmt);
+  const owedLabel = fmtWithForeign(totals.owed, invoices.filter(i => isForeign(i) && isPayable(i)), fmt);
+  const netLabel = fmtWithForeign(totals.net, invoices.filter(i => isForeign(i) && isPayable(i)), fmt);
+  const countLabel = t(counts.invoices === 1 ? "inv_count_invoices" : "inv_count_invoices_plural", { n: counts.invoices })
+    + (hasCredits ? ` · ${t(counts.credits === 1 ? "inv_count_credits" : "inv_count_credits_plural", { n: counts.credits })}` : "");
+  const chip = { fontFamily: SANS, fontSize: 11, color: T.t3, whiteSpace: "nowrap" };
   const checkRef = useRef(null);
   const supplierAnomaly = anomalyMap?.get(supplier) || anomalyMap?.get(invoices[0]?.supplier);
   const supplierUnmatched = invoices[0] && invoices[0].supplier && invoices[0].supplierMatched === false;
@@ -114,8 +122,17 @@ function SupplierGroup({ supplier, invoices, selectedIds, onToggleSelect, onTogg
             <Zap size={11} aria-hidden="true" />{t("inv_pay_group")}
           </button>
         )}
-        <span style={{ fontFamily: MONO, fontSize: 11, color: T.t3, background: T.surf2, padding: "2px 7px", borderRadius: 10, fontWeight: 600 }}>{invoices.length}</span>
-        <span className="num" style={{ fontWeight: 500, fontSize: 13, color: T.t1 }}>{totalLabel}</span>
+        <span style={{ fontFamily: SANS, fontSize: 11, color: T.t3, background: T.surf2, padding: "2px 8px", borderRadius: 10, fontWeight: 600, whiteSpace: "nowrap" }}>{countLabel}</span>
+        {!isMobile && (
+          <span style={chip}>{t("inv_owed")}: <span className="num" style={{ color: totals.owed > 0 ? T.t1 : T.t3 }}>{owedLabel}</span></span>
+        )}
+        {!isMobile && hasCredits && (
+          <span style={chip}>{t("inv_net")}: <span className="num" style={{ color: T.t2 }}>{netLabel}</span></span>
+        )}
+        <span style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", lineHeight: 1.1, flexShrink: 0 }}>
+          <span style={{ fontFamily: SANS, fontSize: 9, color: T.t3, textTransform: "uppercase", letterSpacing: "0.06em" }}>{t("inv_billed")}</span>
+          <span className="num" style={{ fontWeight: 500, fontSize: 13, color: T.t1 }}>{billedLabel}</span>
+        </span>
       </div>
       {addingSupplier && (
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", padding: "10px 14px", background: T.amberTint, borderBottom: `1px solid ${T.amberBdr}` }}>
@@ -192,9 +209,11 @@ function SupplierGroup({ supplier, invoices, selectedIds, onToggleSelect, onTogg
           <input type="checkbox" checked={allSel} onChange={() => onToggleAll(allIds)} style={{ accentColor: T.accent, width: 12, height: 12 }} />{t("inv_select_all")}
         </label>
         <span style={{ fontFamily: SANS, fontSize: 12, color: T.t3, display: "flex", gap: 12, flexWrap: "wrap", justifyContent: "flex-end" }}>
-          {totals.credits !== 0 && <span>{t("inv_owed")}: <span className="num" style={{ color: T.t2 }}>{fmt(totals.owed)}</span></span>}
-          {totals.credits !== 0 && <span>{t("inv_credits")}: <span className="num" style={{ color: T.t2 }}>{fmt(totals.credits)}</span></span>}
-          <span>{t("inv_total")}: <span className="num" style={{ color: T.t2 }}>{totalLabel}</span></span>
+          <span>{t("inv_billed")}: <span className="num" style={{ color: T.t2 }}>{billedLabel}</span></span>
+          {totals.paid !== 0 && <span>{t("inv_paid")}: <span className="num" style={{ color: T.t2 }}>{fmt(totals.paid)}</span></span>}
+          <span>{t("inv_owed")}: <span className="num" style={{ color: T.t2 }}>{owedLabel}</span></span>
+          {hasCredits && <span>{t("inv_credits")}: <span className="num" style={{ color: T.t2 }}>{fmt(totals.credits)}</span></span>}
+          {hasCredits && <span>{t("inv_net")}: <span className="num" style={{ color: T.t1, fontWeight: 600 }}>{netLabel}</span></span>}
         </span>
       </div>
     </div>
