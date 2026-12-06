@@ -68,6 +68,19 @@ function DupeBadge({ inv }) {
   );
 }
 
+// חשבון עסקה (transaction account / proforma): payable, but not a tax invoice yet.
+function DocTypeBadge({ inv }) {
+  const T = useT();
+  const { t } = useLang();
+  if (inv.invoice_type !== "transaction") return null;
+  return (
+    <span title={t("inv_doc_transaction_hint")}
+      style={{ display: "inline-flex", alignItems: "center", padding: "1px 6px", borderRadius: 4, background: T.blueTint, border: `1px solid ${T.blueBdr}`, color: T.blue, fontFamily: SANS, fontSize: 10, fontWeight: 700, whiteSpace: "nowrap", flexShrink: 0, cursor: "help" }}>
+      {t("inv_doc_transaction")}
+    </span>
+  );
+}
+
 function SupplierGroup({ supplier, invoices, selectedIds, onToggleSelect, onToggleAll, onMarkPaid, onPayGroup, onEditInvoice, onViewAttachment, anomalyMap, color, onDeleteInvoice, onAddSupplier, dupeIds }) {
   const T = useT();
   const { isMobile } = useLayout();
@@ -166,6 +179,7 @@ function SupplierGroup({ supplier, invoices, selectedIds, onToggleSelect, onTogg
               <input type="checkbox" checked={isSel} onChange={() => onToggleSelect(inv.id)} onClick={e => e.stopPropagation()} aria-label={`Select invoice ${inv.invoiceNo || ""}`} style={{ accentColor: T.accent, cursor: "pointer", width: 13, height: 13 }} />
               <span style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
                 <span className="num" style={{ fontSize: 12, color: T.t3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{inv.invoiceNo || "—"}</span>
+                <DocTypeBadge inv={inv} />
                 {dupeIds?.has(inv.id) && <DupeBadge inv={inv} />}
               </span>
               {!isMobile && (
@@ -679,7 +693,8 @@ export default function InvoicesView({ invoices, loading, selectedMonth, onMonth
                   </div>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 4, minWidth: 0 }}>
                     <span className="num" style={{ fontSize: 12, color: T.t2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{inv.invoiceNo || "—"}</span>
-                    {dupeIds?.has(inv.id) && <DupeBadge inv={inv} />}
+                    <DocTypeBadge inv={inv} />
+                {dupeIds?.has(inv.id) && <DupeBadge inv={inv} />}
                   </div>
                   <div className="num" style={{ fontSize: 12, color: T.t2, textAlign: "center" }}>{fmtDate(inv.invoiceDate)}</div>
                   <div className="num" style={{ fontSize: 12, color: isOverdueRow ? T.red : T.t2, fontWeight: isOverdueRow ? 600 : 400, textAlign: "center" }}>{inv.dueDate ? fmtDate(inv.dueDate) : "—"}</div>

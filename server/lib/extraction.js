@@ -17,16 +17,29 @@ const SUPPLIER_RULE = `SUPPLIER — the company that ISSUED this invoice (they a
 • The most reliable identifier: find the ח.פ. (company registration number) or ע.מ. (VAT number) on the document — the company name printed beside that number IS the supplier. This works regardless of page orientation.
 • PRODUCT BRANDS ARE NOT SUPPLIERS: invoices list purchased products with brand names (e.g. גליל, תנובה, שטראוס, עלית). These are products being sold, NOT the invoice issuer. Never use a food/product brand or line-item description as the supplier.
 • The fields "לכבוד", "שם לקוח", "נמען", "עבור" contain the BUYER — do NOT use any name from these fields as the supplier.
-• Use the LEGAL registered company name as it appears next to ח.פ./ע.מ. — not a trade name or product line.`;
+• Use the LEGAL registered company name as it appears next to ח.פ./ע.מ. — not a trade name or product line.
+• SMALL / EXEMPT DEALERS (עוסק פטור): they show "עוסק פטור", ע.פ., "עוסק פטור מס׳" or ת.ז. instead of ח.פ./ע.מ. Treat that number as the issuer's identifier. If the issuer is a private person, the supplier is that person's name (or business name) as printed in the document header — never the buyer's name.`;
 
 const DATE_RULE = `INVOICE DATE — Israeli format is DD/MM/YYYY or DD/MM/YY (day first, then month, then year):
 • "14/04/26" → 2026-04-14   "04/01/2025" → 2025-01-04   "31/12/24" → 2024-12-31
 • Convert to ISO format YYYY-MM-DD in your output.`;
 
+// What kind of billing document this is. A חשבון עסקה (transaction account /
+// proforma) is not a tax invoice but IS a supplier bill to be paid — the old
+// prompt only knew "חשבונית מס", so these came back with no number / wrong
+// supplier, or were skipped as "non-invoice pages".
+const DOC_TYPE_RULE = `DOC TYPE — classify by the document's title:
+• "tax_invoice": חשבונית מס / Tax Invoice / Invoice
+• "tax_invoice_receipt": חשבונית מס קבלה / חשבונית מס/קבלה
+• "transaction": חשבון עסקה / חשבון עיסקה / דרישת תשלום / Proforma Invoice
+• "receipt": קבלה (receipt only)
+• "credit": חשבונית זיכוי / מסמך זיכוי / Credit Note
+All of these are supplier billing documents and must be extracted.`;
+
 const CREDIT_RULE = `TYPE — use "credit" ONLY if the document title/header explicitly says חשבונית זיכוי, מסמך זיכוי, or Credit Note. Regular invoices that mention a refund in a line item are still "invoice". Default: "invoice".`;
 
-const COMMON_FIELDS = `INVOICE NUMBER: the number next to חשבונית מס׳ / מספר חשבונית / Invoice No. Copy it exactly as printed, in left-to-right reading order (e.g. "SI266000658", not "266000658SI"); keep its letters and digits, do not add or drop characters.
-AMOUNT: the final total (סה"כ לתשלום / Total) as a positive number.
+const COMMON_FIELDS = `INVOICE NUMBER: the document number printed beside the document's title — חשבונית מס׳ / חשבון עסקה מס׳ / קבלה מס׳ / מספר חשבונית / מספר מסמך / Invoice No. NEVER use an order number, customer number, delivery-note number (תעודת משלוח), or an ID/registration number (ח.פ. / ע.מ. / ע.פ. / ת.ז.). Copy it exactly as printed, in left-to-right reading order (e.g. "SI266000658", not "266000658SI"); keep its letters and digits, do not add or drop characters.
+AMOUNT: the final total (סה"כ לתשלום / סה"כ כולל מע"מ / סה"כ / לתשלום / Total) as a positive number. An עוסק פטור document has no VAT line — its total is still the amount.
 CURRENCY: ISO code of that total — "ILS" for ₪ / ש"ח / NIS or when no currency is shown; otherwise e.g. "USD", "EUR".`;
 
 // Single image (JPG, PNG, rendered PDF page, WhatsApp attachment)
@@ -38,10 +51,12 @@ ${DATE_RULE}
 
 ${COMMON_FIELDS}
 
+${DOC_TYPE_RULE}
+
 ${CREDIT_RULE}
 
 Return ONLY valid JSON — no markdown, no explanation:
-{"supplier":"<legal company name from letterhead>","invoiceNo":"<invoice number>","invoiceDate":"<YYYY-MM-DD>","amount":<positive number>,"currency":"ILS","type":"invoice"}`;
+{"supplier":"<legal company name from letterhead>","invoiceNo":"<invoice number>","invoiceDate":"<YYYY-MM-DD>","amount":<positive number>,"currency":"ILS","docType":"tax_invoice","type":"invoice"}`;
 
 // Multi-page PDF sent as a document
 const EXTRACT_MULTI_PROMPT = `Extract ALL invoice data from this PDF. Each page is a SEPARATE, INDEPENDENT invoice from a DIFFERENT supplier.
@@ -56,10 +71,12 @@ ${DATE_RULE}
 
 ${COMMON_FIELDS}
 
+${DOC_TYPE_RULE}
+
 ${CREDIT_RULE}
 
-Return ONLY a valid JSON array — one object per invoice page, skip non-invoice pages, no markdown, no explanation:
-[{"supplier":"<legal company name from letterhead>","invoiceNo":"<invoice number>","invoiceDate":"<YYYY-MM-DD>","amount":<positive number>,"currency":"ILS","type":"invoice"}]`;
+Return ONLY a valid JSON array — one object per billing-document page, no markdown, no explanation. Skip ONLY pages that are not a supplier billing document (cover letters, terms & conditions, blank pages, delivery notes); a חשבון עסקה, קבלה or חשבונית מס קבלה IS a billing document and must be included:
+[{"supplier":"<legal company name from letterhead>","invoiceNo":"<invoice number>","invoiceDate":"<YYYY-MM-DD>","amount":<positive number>,"currency":"ILS","docType":"tax_invoice","type":"invoice"}]`;
 
 // Collections import: free-form SMS / phone-note text → receivables (money owed TO the user).
 const collectionsPrompt = (text, today) => `You are reading a small Israeli business owner's own notes and text messages about money their CUSTOMERS owe them (receivables / גבייה). Extract every receivable mentioned.
@@ -118,6 +135,18 @@ const extractJson = (text, wantArray) => {
   }
   throw new Error(`No valid JSON in Claude response: ${clean.slice(0, 120)}`);
 };
+
+// Collapse docType/type into the stored invoice_type: 'credit' | 'transaction' |
+// 'invoice'. `type` stays the field both save paths read, so older callers that
+// only check type === 'credit' keep working. Credit wins over any other docType.
+const docTypeToInvoiceType = ex => {
+  const doc = String(ex?.docType || '').toLowerCase();
+  if (String(ex?.type || '').toLowerCase() === 'credit' || doc === 'credit') return 'credit';
+  if (doc === 'transaction') return 'transaction';
+  return 'invoice';
+};
+const normalizeExtracted = ex =>
+  ex && typeof ex === 'object' ? { ...ex, type: docTypeToInvoiceType(ex) } : ex;
 
 // ─── Anthropic call with bounded retry/backoff ───────────────────────────────
 // Retries transient 429/5xx/network errors; surfaces 4xx (bad request) at once.
@@ -196,7 +225,7 @@ const extractFromBuffer = async (buffer, mediaType, userId) => {
   }
 
   const parsed = extractJson(collectText(msg), true); // always wantArray
-  return Array.isArray(parsed) ? parsed : [parsed];
+  return (Array.isArray(parsed) ? parsed : [parsed]).map(normalizeExtracted);
 };
 
 // Single base64 image (manual upload path) → one extracted invoice object.
@@ -210,7 +239,7 @@ const extractFromImageB64 = async (b64, mediaType, userId) => {
   });
   logUsage(userId, msg);
   assertComplete(msg);
-  return extractJson(collectText(msg), false);
+  return normalizeExtracted(extractJson(collectText(msg), false));
 };
 
 // Plain-text invoice (e.g. email body) → one extracted invoice object.
@@ -220,7 +249,7 @@ const extractFromText = async (text, userId) => {
     maxTokens: 1000,
   });
   logUsage(userId, msg);
-  return extractJson(collectText(msg), false);
+  return normalizeExtracted(extractJson(collectText(msg), false));
 };
 
 // Free-form receivables text (Collections history import) → raw array of entries.
@@ -251,6 +280,8 @@ module.exports = {
   EXTRACT_PROMPT,
   EXTRACT_MULTI_PROMPT,
   extractJson,
+  docTypeToInvoiceType,
+  normalizeExtracted,
   extractFromBuffer,
   extractFromImageB64,
   extractFromText,
