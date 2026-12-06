@@ -2,7 +2,8 @@ const { google } = require('googleapis');
 const crypto     = require('crypto');
 const supabase   = require('../lib/supabase');
 const storage    = require('../lib/storage');
-const { extractFromBuffer } = require('../lib/extraction');
+const extraction = require('../lib/extraction');
+const { extractFromBuffer } = extraction;
 const { mergeTokenUpdate } = require('../lib/mergeTokenUpdate');
 const { isDriveId } = require('../lib/validate');
 const { supplierKey, sameInvoiceByNumber } = require('../lib/invoiceKey');
@@ -54,7 +55,20 @@ const calcDueDate = (invoiceDate, terms) => {
 };
 
 // Supplier matching lives in server/lib/supplierMatch.js (mirror of src/utils/invoice.js).
-const { matchSupplier } = require('../lib/supplierMatch');
+const { resolveSupplier } = require('../lib/supplierMatch');
+
+// Supplier lookup for synced documents, with the same English→Hebrew fallback
+// manual upload uses. The translation cache is keyed by the run's suppliers
+// array (getSuppliers returns a fresh array per run, per user), so each unknown
+// English name costs at most one small Claude call per sync run, and nothing
+// is shared across users or runs.
+const translateCaches = new WeakMap();
+const resolveSyncSupplier = (name, suppliers, userId) => {
+  let cache = suppliers && translateCaches.get(suppliers);
+  if (suppliers && !cache) { cache = new Map(); translateCaches.set(suppliers, cache); }
+  const translate = typeof extraction.translate === 'function' ? n => extraction.translate(n, userId) : null;
+  return resolveSupplier(name, suppliers, { translate, cache });
+};
 
 // strict=true disables fuzzyMatch — used for same-PDF batch dedup so multiple
 // invoices with identical supplier/amount/date (e.g. recurring) aren't wrongly skipped
@@ -246,7 +260,7 @@ const processFile = async (buffer, filename, mediaType, userId, suppliers, integ
     const pageLabel = extractedList.length > 1 ? `${filename} (page ${i + 1})` : filename;
 
     const invoiceDate = correctSwappedDate(extracted.invoiceDate) || extracted.invoiceDate || '';
-    const sup         = matchSupplier(extracted.supplier, suppliers);
+    const { sup }     = await resolveSyncSupplier(extracted.supplier, suppliers, userId);
     const dueDate     = sup ? calcDueDate(invoiceDate, sup.terms) : null;
 
     const isCredit  = extracted.type === 'credit';
@@ -1165,7 +1179,7 @@ exports.syncGreenInvoice = async (integration, userId) => {
       return { added, skipped, filesFound: items.length, errors, cancelled: true };
     }
     const supplierName = doc.supplier?.name || '';
-    const sup          = matchSupplier(supplierName, suppliers);
+    const { sup }      = await resolveSyncSupplier(supplierName, suppliers, userId);
     const invoiceDate  = doc.date ? doc.date.split('T')[0] : '';
     const dueDate      = doc.dueDate ? doc.dueDate.split('T')[0]
                          : (sup ? calcDueDate(invoiceDate, sup.terms) : null);

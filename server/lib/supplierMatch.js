@@ -39,4 +39,29 @@ const matchSupplier = (name, suppliers) => {
   return bestScore >= Math.ceil(words.length / 2) && bestScore > secondBest ? best : null;
 };
 
-module.exports = { matchSupplier };
+// True when the string has Latin letters and no Hebrew — mirror of isLatinOnly
+// in src/utils/invoice.js (the manual-upload translation trigger).
+const isLatinOnly = s => Boolean(s) && /[A-Za-z]/.test(s) && !/[א-ת]/.test(s);
+
+// Match an OCR'd supplier name, falling back to a Hebrew transliteration when
+// the name is English-only ("Ilans Marketing Ltd" vs saved "אילנס שיווק").
+// Manual upload already did this; sync did not, so the same supplier's synced
+// invoices came in "unrecognised", with no due date and in their own group.
+//   translate(name) → Promise<{ hebrew }>   (extraction.translate)
+//   cache: Map name → supplier|null, so each unknown name costs ≤ 1 call per run.
+// Never throws: a translation failure just means "no match".
+const resolveSupplier = async (name, suppliers, { translate, cache } = {}) => {
+  const direct = matchSupplier(name, suppliers);
+  if (direct || !translate || !isLatinOnly(name) || !suppliers?.length) return { sup: direct, translated: false };
+  const key = norm(name);
+  if (cache?.has(key)) { const sup = cache.get(key); return { sup, translated: Boolean(sup) }; }
+  let sup = null;
+  try {
+    const hebrew = (await translate(name))?.hebrew;
+    if (hebrew) sup = matchSupplier(hebrew, suppliers);
+  } catch { sup = null; }
+  cache?.set(key, sup);
+  return { sup, translated: Boolean(sup) };
+};
+
+module.exports = { matchSupplier, isLatinOnly, resolveSupplier };
