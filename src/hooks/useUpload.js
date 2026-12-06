@@ -58,7 +58,11 @@ export function useUpload({ invoices, addInvoice, getSupplier, refreshPlan, onNo
           if (hebrew) sup = getSupplier(hebrew) || null;
         }
         const isCredit = ex.type === "credit";
-        const rawAmount = Math.abs(Number(ex.amount)) || 0;
+        // Unreadable amount: still save the row, but flag it instead of letting
+        // a silent ₪0 slip into the totals unnoticed.
+        const parsedAmount = Math.abs(Number(String(ex.amount ?? "").replace(/[^\d.-]/g, "")));
+        const amountUnread = !Number.isFinite(parsedAmount) || parsedAmount === 0;
+        const rawAmount = amountUnread ? 0 : parsedAmount;
         const due = isCredit ? null : calcDueDate(invoiceDate, sup);
         candidates.push({ file, candidate: {
           supplier: sup?.name || ex.supplier || "",
@@ -67,8 +71,8 @@ export function useUpload({ invoices, addInvoice, getSupplier, refreshPlan, onNo
           amount: isCredit ? -rawAmount : rawAmount,
           due_date: isCredit ? "" : (due ? toYMD(due) : ""),
           status: isCredit ? STATUS.CREDIT : STATUS.UNPAID,
-          invoice_type: isCredit ? "credit" : "invoice",
-          notes: "",
+          invoice_type: isCredit ? "credit" : (ex.type === "transaction" ? "transaction" : "invoice"),
+          notes: amountUnread ? t("inv_amount_unread") : "",
           source_file: file.name,
           ...(normalizeCurrency(ex.currency) ? { currency: normalizeCurrency(ex.currency) } : {}),
         }});

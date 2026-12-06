@@ -11,7 +11,7 @@ import ListSkeleton from "../components/ListSkeleton";
 import BulkBar from "../components/BulkBar";
 import SuccessOverlay from "../components/SuccessOverlay";
 import ResolveDuplicatesModal from "../components/ResolveDuplicatesModal";
-import { isPayable, isCreditInv, sumAmount, monthKey, invoiceTotals, NO_DATE_MONTH } from "../utils/invoice";
+import { isPayable, isCreditInv, sumAmount, monthKey, invoiceTotals, countByKind, NO_DATE_MONTH } from "../utils/invoice";
 import { sortInvoices, groupBySupplier, SORT_KEYS } from "../utils/sortInvoices";
 import { filterInvoices } from "../utils/invoiceFilters";
 import {
@@ -68,6 +68,19 @@ function DupeBadge({ inv }) {
   );
 }
 
+// חשבון עסקה (transaction account / proforma): payable, but not a tax invoice yet.
+function DocTypeBadge({ inv }) {
+  const T = useT();
+  const { t } = useLang();
+  if (inv.invoice_type !== "transaction") return null;
+  return (
+    <span title={t("inv_doc_transaction_hint")}
+      style={{ display: "inline-flex", alignItems: "center", padding: "1px 6px", borderRadius: 4, background: T.blueTint, border: `1px solid ${T.blueBdr}`, color: T.blue, fontFamily: SANS, fontSize: 10, fontWeight: 700, whiteSpace: "nowrap", flexShrink: 0, cursor: "help" }}>
+      {t("inv_doc_transaction")}
+    </span>
+  );
+}
+
 function SupplierGroup({ supplier, invoices, selectedIds, onToggleSelect, onToggleAll, onMarkPaid, onPayGroup, onEditInvoice, onViewAttachment, anomalyMap, color, onDeleteInvoice, onAddSupplier, dupeIds }) {
   const T = useT();
   const { isMobile } = useLayout();
@@ -80,11 +93,19 @@ function SupplierGroup({ supplier, invoices, selectedIds, onToggleSelect, onTogg
   const allIds = invoices.map(i => i.id);
   const allSel = allIds.length > 0 && allIds.every(id => selectedIds.has(id));
   const someSel = !allSel && allIds.some(id => selectedIds.has(id));
-  // Header = what is still owed to this supplier, net of credit notes. Paid rows
-  // no longer inflate it; the footer breaks it down.
+  // Header: counts invoices and credit notes separately, shows the gross billed
+  // total, plus what is still owed and (when there are credits) the net balance.
+  // The badge used to count every row while the amount was only the net owed —
+  // 7 paid invoices + 1 credit read as "8 · −2,549 ₪" with no total in sight.
   const totals = invoiceTotals(invoices);
-  const total = totals.net;
-  const totalLabel = fmtWithForeign(total, invoices.filter(i => isForeign(i) && isPayable(i)), fmt);
+  const counts = countByKind(invoices);
+  const hasCredits = counts.credits > 0;
+  const billedLabel = fmtWithForeign(totals.billed, invoices.filter(i => isForeign(i) && !isCreditInv(i)), fmt);
+  const owedLabel = fmtWithForeign(totals.owed, invoices.filter(i => isForeign(i) && isPayable(i)), fmt);
+  const netLabel = fmtWithForeign(totals.net, invoices.filter(i => isForeign(i) && isPayable(i)), fmt);
+  const countLabel = t(counts.invoices === 1 ? "inv_count_invoices" : "inv_count_invoices_plural", { n: counts.invoices })
+    + (hasCredits ? ` · ${t(counts.credits === 1 ? "inv_count_credits" : "inv_count_credits_plural", { n: counts.credits })}` : "");
+  const chip = { fontFamily: SANS, fontSize: 11, color: T.t3, whiteSpace: "nowrap" };
   const checkRef = useRef(null);
   const supplierAnomaly = anomalyMap?.get(supplier) || anomalyMap?.get(invoices[0]?.supplier);
   const supplierUnmatched = invoices[0] && invoices[0].supplier && invoices[0].supplierMatched === false;
@@ -114,8 +135,17 @@ function SupplierGroup({ supplier, invoices, selectedIds, onToggleSelect, onTogg
             <Zap size={11} aria-hidden="true" />{t("inv_pay_group")}
           </button>
         )}
-        <span style={{ fontFamily: MONO, fontSize: 11, color: T.t3, background: T.surf2, padding: "2px 7px", borderRadius: 10, fontWeight: 600 }}>{invoices.length}</span>
-        <span className="num" style={{ fontWeight: 500, fontSize: 13, color: T.t1 }}>{totalLabel}</span>
+        <span style={{ fontFamily: SANS, fontSize: 11, color: T.t3, background: T.surf2, padding: "2px 8px", borderRadius: 10, fontWeight: 600, whiteSpace: "nowrap" }}>{countLabel}</span>
+        {!isMobile && (
+          <span style={chip}>{t("inv_owed")}: <span className="num" style={{ color: totals.owed > 0 ? T.t1 : T.t3 }}>{owedLabel}</span></span>
+        )}
+        {!isMobile && hasCredits && (
+          <span style={chip}>{t("inv_net")}: <span className="num" style={{ color: T.t2 }}>{netLabel}</span></span>
+        )}
+        <span style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", lineHeight: 1.1, flexShrink: 0 }}>
+          <span style={{ fontFamily: SANS, fontSize: 9, color: T.t3, textTransform: "uppercase", letterSpacing: "0.06em" }}>{t("inv_billed")}</span>
+          <span className="num" style={{ fontWeight: 500, fontSize: 13, color: T.t1 }}>{billedLabel}</span>
+        </span>
       </div>
       {addingSupplier && (
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", padding: "10px 14px", background: T.amberTint, borderBottom: `1px solid ${T.amberBdr}` }}>
@@ -149,6 +179,7 @@ function SupplierGroup({ supplier, invoices, selectedIds, onToggleSelect, onTogg
               <input type="checkbox" checked={isSel} onChange={() => onToggleSelect(inv.id)} onClick={e => e.stopPropagation()} aria-label={`Select invoice ${inv.invoiceNo || ""}`} style={{ accentColor: T.accent, cursor: "pointer", width: 13, height: 13 }} />
               <span style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
                 <span className="num" style={{ fontSize: 12, color: T.t3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{inv.invoiceNo || "—"}</span>
+                <DocTypeBadge inv={inv} />
                 {dupeIds?.has(inv.id) && <DupeBadge inv={inv} />}
               </span>
               {!isMobile && (
@@ -192,9 +223,11 @@ function SupplierGroup({ supplier, invoices, selectedIds, onToggleSelect, onTogg
           <input type="checkbox" checked={allSel} onChange={() => onToggleAll(allIds)} style={{ accentColor: T.accent, width: 12, height: 12 }} />{t("inv_select_all")}
         </label>
         <span style={{ fontFamily: SANS, fontSize: 12, color: T.t3, display: "flex", gap: 12, flexWrap: "wrap", justifyContent: "flex-end" }}>
-          {totals.credits !== 0 && <span>{t("inv_owed")}: <span className="num" style={{ color: T.t2 }}>{fmt(totals.owed)}</span></span>}
-          {totals.credits !== 0 && <span>{t("inv_credits")}: <span className="num" style={{ color: T.t2 }}>{fmt(totals.credits)}</span></span>}
-          <span>{t("inv_total")}: <span className="num" style={{ color: T.t2 }}>{totalLabel}</span></span>
+          <span>{t("inv_billed")}: <span className="num" style={{ color: T.t2 }}>{billedLabel}</span></span>
+          {totals.paid !== 0 && <span>{t("inv_paid")}: <span className="num" style={{ color: T.t2 }}>{fmt(totals.paid)}</span></span>}
+          <span>{t("inv_owed")}: <span className="num" style={{ color: T.t2 }}>{owedLabel}</span></span>
+          {hasCredits && <span>{t("inv_credits")}: <span className="num" style={{ color: T.t2 }}>{fmt(totals.credits)}</span></span>}
+          {hasCredits && <span>{t("inv_net")}: <span className="num" style={{ color: T.t1, fontWeight: 600 }}>{netLabel}</span></span>}
         </span>
       </div>
     </div>
@@ -263,7 +296,9 @@ function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, sele
   const progress = billable.length > 0 ? Math.round((paidCount / billable.length) * 100) : 0;
   const allPaid = billable.length > 0 && paidCount === billable.length;
   const mt = invoiceTotals(monthInvoices);
-  const monthTotal = mt.billed;
+  // Banner is labelled "Total due": show what is still owed (paid rows used to
+  // inflate it — 16,213 "due" when only 2,050 was unpaid). Billed and net are chips.
+  const monthOwedLabel = fmtWithForeign(mt.owed, monthInvoices.filter(i => isForeign(i) && isPayable(i)), fmt);
   const paidAmount = mt.paid;
   const outstandingAmount = mt.outstanding;
   const overdueAmount = mt.overdue;
@@ -318,9 +353,15 @@ function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, sele
           <div style={{ padding: "10px 14px", background: T.accentTint, border: `1px solid ${T.accentBdr}`, borderRadius: 8, marginBottom: 12 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
               <span style={{ fontFamily: SANS, fontSize: 12, fontWeight: 600, color: T.accent, flex: 1, minWidth: 0 }}>{isMobile ? monthLabel(selectedMonth, t) : `${t("inv_total_due")} · ${monthLabel(selectedMonth, t)}`}</span>
-              <span className="num" style={{ fontWeight: 500, fontSize: isMobile ? 15 : 18, color: T.t1, flexShrink: 0 }}>{fmt(monthTotal)}</span>
+              <span className="num" style={{ fontWeight: 500, fontSize: isMobile ? 15 : 18, color: T.t1, flexShrink: 0 }}>{monthOwedLabel}</span>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap", marginTop: 10, paddingTop: 8, borderTop: `1px solid ${T.accentBdr}` }}>
+              {mt.billed > 0 && (
+                <span style={{ display: "flex", alignItems: "center", gap: 6, fontFamily: SANS, fontSize: 12, color: T.t2, whiteSpace: "nowrap" }}>
+                  <span style={{ width: 6, height: 6, borderRadius: "50%", background: T.t3, flexShrink: 0 }} aria-hidden="true" />
+                  {t("inv_billed")}&nbsp;<span className="num" style={{ color: T.t1, fontWeight: 600 }}>{fmt(mt.billed)}</span>
+                </span>
+              )}
               {paidAmount > 0 && (
                 <button onClick={() => onFilterStatus?.("Paid")} style={{ display: "flex", alignItems: "center", gap: 6, background: "none", border: "none", padding: 0, cursor: "pointer", fontFamily: SANS, fontSize: 12, color: T.t2, whiteSpace: "nowrap" }}>
                   <span style={{ width: 6, height: 6, borderRadius: "50%", background: T.green, flexShrink: 0 }} aria-hidden="true" />
@@ -343,6 +384,11 @@ function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, sele
                 <span style={{ display: "flex", alignItems: "center", gap: 6, fontFamily: SANS, fontSize: 12, color: T.t2, whiteSpace: "nowrap" }}>
                   <span style={{ width: 6, height: 6, borderRadius: "50%", background: T.blue || T.accent, flexShrink: 0 }} aria-hidden="true" />
                   {t("inv_credits")}&nbsp;<span className="num" style={{ color: T.t1, fontWeight: 600 }}>{fmt(creditAmount)}</span>
+                </span>
+              )}
+              {creditAmount !== 0 && (
+                <span style={{ display: "flex", alignItems: "center", gap: 6, fontFamily: SANS, fontSize: 12, color: T.t2, whiteSpace: "nowrap" }}>
+                  {t("inv_net")}&nbsp;<span className="num" style={{ color: T.t1, fontWeight: 600 }}>{fmt(mt.net)}</span>
                 </span>
               )}
               {foreignCount > 0 && (
@@ -660,7 +706,8 @@ export default function InvoicesView({ invoices, loading, selectedMonth, onMonth
                   </div>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 4, minWidth: 0 }}>
                     <span className="num" style={{ fontSize: 12, color: T.t2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{inv.invoiceNo || "—"}</span>
-                    {dupeIds?.has(inv.id) && <DupeBadge inv={inv} />}
+                    <DocTypeBadge inv={inv} />
+                {dupeIds?.has(inv.id) && <DupeBadge inv={inv} />}
                   </div>
                   <div className="num" style={{ fontSize: 12, color: T.t2, textAlign: "center" }}>{fmtDate(inv.invoiceDate)}</div>
                   <div className="num" style={{ fontSize: 12, color: isOverdueRow ? T.red : T.t2, fontWeight: isOverdueRow ? 600 : 400, textAlign: "center" }}>{inv.dueDate ? fmtDate(inv.dueDate) : "—"}</div>
