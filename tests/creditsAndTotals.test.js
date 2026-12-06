@@ -56,6 +56,14 @@ describe('supplier group header (client screenshot: 7 paid + 1 credit)', () => {
   });
 });
 
+describe('month banner (client month: Ilans 7 paid + credit, Avigail 2 unpaid)', () => {
+  it('"total due" is what is still owed; billed and net are separate', () => {
+    const month = [2890, 1699, 73, 2040, 2751, 2444, 2266].map(a => row('Paid', a))
+      .concat(row('Credit', -2549), row('Unpaid', 850, { invoice_type: 'transaction' }), row('Unpaid', 1200));
+    expect(invoiceTotals(month)).toMatchObject({ owed: 2050, billed: 16213, credits: -2549, net: -499 });
+  });
+});
+
 describe('monthKey', () => {
   it('uses the terms cycle date for credits, falls back to issue date when no due date', () => {
     expect(monthKey({ cycleDate: '2026-12-14', dueDate: null, invoiceDate: '2026-09-15' })).toBe('2026-12');

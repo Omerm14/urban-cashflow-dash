@@ -296,7 +296,9 @@ function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, sele
   const progress = billable.length > 0 ? Math.round((paidCount / billable.length) * 100) : 0;
   const allPaid = billable.length > 0 && paidCount === billable.length;
   const mt = invoiceTotals(monthInvoices);
-  const monthTotal = mt.billed;
+  // Banner is labelled "Total due": show what is still owed (paid rows used to
+  // inflate it — 16,213 "due" when only 2,050 was unpaid). Billed and net are chips.
+  const monthOwedLabel = fmtWithForeign(mt.owed, monthInvoices.filter(i => isForeign(i) && isPayable(i)), fmt);
   const paidAmount = mt.paid;
   const outstandingAmount = mt.outstanding;
   const overdueAmount = mt.overdue;
@@ -351,9 +353,15 @@ function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, sele
           <div style={{ padding: "10px 14px", background: T.accentTint, border: `1px solid ${T.accentBdr}`, borderRadius: 8, marginBottom: 12 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
               <span style={{ fontFamily: SANS, fontSize: 12, fontWeight: 600, color: T.accent, flex: 1, minWidth: 0 }}>{isMobile ? monthLabel(selectedMonth, t) : `${t("inv_total_due")} · ${monthLabel(selectedMonth, t)}`}</span>
-              <span className="num" style={{ fontWeight: 500, fontSize: isMobile ? 15 : 18, color: T.t1, flexShrink: 0 }}>{fmt(monthTotal)}</span>
+              <span className="num" style={{ fontWeight: 500, fontSize: isMobile ? 15 : 18, color: T.t1, flexShrink: 0 }}>{monthOwedLabel}</span>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap", marginTop: 10, paddingTop: 8, borderTop: `1px solid ${T.accentBdr}` }}>
+              {mt.billed > 0 && (
+                <span style={{ display: "flex", alignItems: "center", gap: 6, fontFamily: SANS, fontSize: 12, color: T.t2, whiteSpace: "nowrap" }}>
+                  <span style={{ width: 6, height: 6, borderRadius: "50%", background: T.t3, flexShrink: 0 }} aria-hidden="true" />
+                  {t("inv_billed")}&nbsp;<span className="num" style={{ color: T.t1, fontWeight: 600 }}>{fmt(mt.billed)}</span>
+                </span>
+              )}
               {paidAmount > 0 && (
                 <button onClick={() => onFilterStatus?.("Paid")} style={{ display: "flex", alignItems: "center", gap: 6, background: "none", border: "none", padding: 0, cursor: "pointer", fontFamily: SANS, fontSize: 12, color: T.t2, whiteSpace: "nowrap" }}>
                   <span style={{ width: 6, height: 6, borderRadius: "50%", background: T.green, flexShrink: 0 }} aria-hidden="true" />
@@ -376,6 +384,11 @@ function GroupedView({ invoices, allInvoices, selectedMonth, onMonthChange, sele
                 <span style={{ display: "flex", alignItems: "center", gap: 6, fontFamily: SANS, fontSize: 12, color: T.t2, whiteSpace: "nowrap" }}>
                   <span style={{ width: 6, height: 6, borderRadius: "50%", background: T.blue || T.accent, flexShrink: 0 }} aria-hidden="true" />
                   {t("inv_credits")}&nbsp;<span className="num" style={{ color: T.t1, fontWeight: 600 }}>{fmt(creditAmount)}</span>
+                </span>
+              )}
+              {creditAmount !== 0 && (
+                <span style={{ display: "flex", alignItems: "center", gap: 6, fontFamily: SANS, fontSize: 12, color: T.t2, whiteSpace: "nowrap" }}>
+                  {t("inv_net")}&nbsp;<span className="num" style={{ color: T.t1, fontWeight: 600 }}>{fmt(mt.net)}</span>
                 </span>
               )}
               {foreignCount > 0 && (
