@@ -383,6 +383,7 @@ const en = {
   inv_total: "Total",
   inv_owed: "Owed",
   inv_credits: "Credits",
+  inv_paid_in_full: "Paid in full",
   inv_billed: "Billed",
   inv_net: "Net",
   inv_count_invoices: "{n} invoice",

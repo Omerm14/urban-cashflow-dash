@@ -100,6 +100,8 @@ function SupplierGroup({ supplier, invoices, selectedIds, onToggleSelect, onTogg
   const totals = invoiceTotals(invoices);
   const counts = countByKind(invoices);
   const hasCredits = counts.credits > 0;
+  // Every invoice paid: say so, so "Owed 0" doesn't read as missing data.
+  const paidInFull = counts.invoices > 0 && counts.open === 0;
   const billedLabel = fmtWithForeign(totals.billed, invoices.filter(i => isForeign(i) && !isCreditInv(i)), fmt);
   const owedLabel = fmtWithForeign(totals.owed, invoices.filter(i => isForeign(i) && isPayable(i)), fmt);
   const netLabel = fmtWithForeign(totals.net, invoices.filter(i => isForeign(i) && isPayable(i)), fmt);
@@ -136,7 +138,11 @@ function SupplierGroup({ supplier, invoices, selectedIds, onToggleSelect, onTogg
           </button>
         )}
         <span style={{ fontFamily: SANS, fontSize: 11, color: T.t3, background: T.surf2, padding: "2px 8px", borderRadius: 10, fontWeight: 600, whiteSpace: "nowrap" }}>{countLabel}</span>
-        {!isMobile && (
+        {paidInFull ? (
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "2px 8px", borderRadius: 10, background: T.greenTint, border: `1px solid ${T.greenBdr}`, color: T.green, fontFamily: SANS, fontSize: 11, fontWeight: 700, whiteSpace: "nowrap", flexShrink: 0 }}>
+            <Check size={10} aria-hidden="true" />{t("inv_paid_in_full")}
+          </span>
+        ) : !isMobile && (
           <span style={chip}>{t("inv_owed")}: <span className="num" style={{ color: totals.owed > 0 ? T.t1 : T.t3 }}>{owedLabel}</span></span>
         )}
         {!isMobile && hasCredits && (

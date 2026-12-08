@@ -143,6 +143,7 @@ const he = {
   inv_total: "סה\"כ",
   inv_owed: "לתשלום",
   inv_credits: "זיכויים",
+  inv_paid_in_full: "שולם במלואו",
   inv_billed: "חויב",
   inv_net: "נטו",
   inv_count_invoices: "חשבונית {n}",
