@@ -294,7 +294,10 @@ export const statusStyle = s =>
 // swept into Pay Group / Select all / Pay-All and overwritten to Paid.
 export const isCreditInv = inv => {
   const s = String(inv?.status || '').toLowerCase();
-  return s === 'credit' || inv?.invoice_type === 'credit' || inv?.invoiceType === 'credit';
+  // A negative amount is a credit too, so every helper in this file agrees
+  // (getMissingSuppliers / anomaly checks already skip amount < 0).
+  return s === 'credit' || inv?.invoice_type === 'credit' || inv?.invoiceType === 'credit'
+    || Number(inv?.amount) < 0;
 };
 export const isPaidInv = inv => !isCreditInv(inv) && String(inv?.status || '').toLowerCase() === 'paid';
 export const isPayable = inv => !isCreditInv(inv) && !isPaidInv(inv);
@@ -326,4 +329,11 @@ export const invoiceTotals = list => {
   const outstanding = sumAmount(list.filter(i => isPayable(i) && String(i.status).toLowerCase() !== 'overdue'));
   const credits     = sumAmount(list.filter(isCreditInv));
   return { billed, paid, outstanding, overdue, credits, owed: outstanding + overdue, net: outstanding + overdue + credits };
+};
+
+// Row counts for a supplier group header: invoices and credit notes are counted
+// separately ("7 invoices · 1 credit"); `open` = rows still to be paid.
+export const countByKind = list => {
+  const credits = list.filter(isCreditInv).length;
+  return { invoices: list.length - credits, credits, open: list.filter(isPayable).length };
 };

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isCreditInv, isPayable, isPaidInv, invoiceTotals, monthKey, sumAmount } from '../src/utils/invoice.js';
+import { isCreditInv, isPayable, isPaidInv, invoiceTotals, countByKind, monthKey, sumAmount } from '../src/utils/invoice.js';
 
 // Screenshot group: 11 invoices (4 of them duplicates) + 1 credit note.
 const row = (status, amount, extra = {}) => ({ status, amount, ...extra });
@@ -32,6 +32,51 @@ describe('invoiceTotals', () => {
   });
   it('coerces string amounts (old group total string-concatenated)', () => {
     expect(sumAmount([{ amount: '10' }, { amount: 5 }, { amount: null }])).toBe(15);
+  });
+});
+
+describe('supplier group header (client screenshot: 7 paid + 1 credit)', () => {
+  const group = [2890, 1699, 73, 2040, 2751, 2444, 2266].map(a => row('Paid', a)).concat(row('Credit', -2549));
+  it('counts invoices and credits separately', () => {
+    expect(countByKind(group)).toEqual({ invoices: 7, credits: 1, open: 0 });
+  });
+  it('exposes the gross billed total, not only the net owed', () => {
+    const t = invoiceTotals(group);
+    expect(t.billed).toBe(14163);
+    expect(t.paid).toBe(14163);
+    expect(t.owed).toBe(0);
+    expect(t.net).toBe(-2549);
+  });
+  it('a negative amount is a credit even when its status is not Credit', () => {
+    const neg = row('Unpaid', -300);
+    expect(isCreditInv(neg)).toBe(true);
+    expect(isPayable(neg)).toBe(false);
+    expect(countByKind([row('Unpaid', 100), neg])).toEqual({ invoices: 1, credits: 1, open: 1 });
+    expect(invoiceTotals([row('Unpaid', 100), neg])).toMatchObject({ owed: 100, credits: -300, net: -200 });
+  });
+});
+
+describe('client feedback: marking Paid must not zero the group total', () => {
+  // פלחפות / פרי האדמה / פרי הבוסתן — all paid: billed stays, owed is 0, open 0 (→ "paid in full").
+  it.each([
+    ['פלחפות', [491, 212], 703],
+    ['פרי האדמה', [10201], 10201],
+    ['פרי הבוסתן', [566, 413], 979],
+  ])('%s', (_name, amounts, billed) => {
+    const group = amounts.map(a => row('Paid', a));
+    expect(invoiceTotals(group)).toMatchObject({ billed, owed: 0 });
+    expect(countByKind(group)).toEqual({ invoices: amounts.length, credits: 0, open: 0 });
+  });
+  it('an unpaid group is not paid in full', () => {
+    expect(countByKind([row('Unpaid', 1668)]).open).toBe(1);
+  });
+});
+
+describe('month banner (client month: Ilans 7 paid + credit, Avigail 2 unpaid)', () => {
+  it('"total due" is what is still owed; billed and net are separate', () => {
+    const month = [2890, 1699, 73, 2040, 2751, 2444, 2266].map(a => row('Paid', a))
+      .concat(row('Credit', -2549), row('Unpaid', 850, { invoice_type: 'transaction' }), row('Unpaid', 1200));
+    expect(invoiceTotals(month)).toMatchObject({ owed: 2050, billed: 16213, credits: -2549, net: -499 });
   });
 });
 

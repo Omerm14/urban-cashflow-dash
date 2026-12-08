@@ -266,7 +266,7 @@ const processFile = async (buffer, filename, mediaType, userId, suppliers, integ
       amount:           isCredit ? -rawAmount : rawAmount,
       due_date:         isCredit ? '' : (dueDate || ''),
       status:           isCredit ? 'Credit' : 'Unpaid',
-      invoice_type:     isCredit ? 'credit' : 'invoice',
+      invoice_type:     isCredit ? 'credit' : (extracted.type === 'transaction' ? 'transaction' : 'invoice'),
       notes:            '',
       source_file:      pageLabel,
       sync_source:      syncSource,
